@@ -1,6 +1,8 @@
-# Stripher
+<p align="center">
+  <img src="images/logo.png" alt="Stripher" width="400">
+</p>
 
-By Foxxy (goosemasseuse) · https://github.com/goosemasseuse/stripher
+<p align="center">By Foxxy (goosemasseuse)</p>
 
 Stripher empties or replaces your Glamourer gear slots one at a time as **you** take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for \"damaged clothing\" mod stages). Sync plugins (Mare and similar) pick it up from Glamourer and Penumbra like any other appearance change.
 
