@@ -105,19 +105,21 @@ public sealed class ConfigWindow : Window, IDisposable
     private void DrawStatusLine()
     {
         var c = _plugin.Controller;
+        ImGui.TextUnformatted("Status:");
+        ImGui.SameLine();
         if (_config.Panicked)
-            ImGui.TextColored(Red, "PANIC: disarmed. Type /stripher resume to re-arm.");
+            ImGui.TextColored(Red, "Disarmed. In PANIC mode. Type /stripher resume to re-arm.");
         else if (!_config.Enabled)
             ImGui.TextColored(Yellow, "Disabled.");
         else
-            ImGui.TextColored(Green, "Armed.");
+            ImGui.TextColored(Green, "Armed!");
 
         ImGui.SameLine();
         ImGui.TextUnformatted($"  Template: {_config.ActiveTemplate.Name}");
 
         ImGui.SameLine();
         var category = _plugin.Content.Current;
-        ImGui.TextUnformatted($"  Here: {category}{(_config.IsContentEnabled(category) ? string.Empty : " (off)")}");
+        ImGui.TextUnformatted($"  Current Location: {category}{(_config.IsContentEnabled(category) ? string.Empty : " (off)")}");
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(string.IsNullOrEmpty(_plugin.Content.CurrentDutyName) ? "No duty." : _plugin.Content.CurrentDutyName);
 
@@ -137,6 +139,10 @@ public sealed class ConfigWindow : Window, IDisposable
                 c.CommandRedress();
             ImGui.SameLine();
         }
+        else if (c.RestartWaitLeft is { } wait)
+        {
+            ImGui.TextColored(Yellow, $"New outfit: waiting up to {wait:F0}s for Glamourer's automation, then stripping starts over.");
+        }
         else
         {
             ImGui.TextUnformatted("No active session (starts at the first damage you take in combat).");
@@ -147,9 +153,14 @@ public sealed class ConfigWindow : Window, IDisposable
             if (ImGui.Button("Resume"))
                 c.CommandResume();
         }
-        else if (ImGui.Button("PANIC"))
+        else
         {
-            c.CommandPanic();
+            const string panicHelp = "Puts your whole outfit back on right away and disarms Stripher, so nothing is taken off until you "
+              + "resume (the Resume button here, or /stripher resume). For when you need to be dressed now. Same as /stripher panic.";
+            if (ImGui.Button("PANIC Dress!"))
+                c.CommandPanic();
+            Tooltip(panicHelp);
+            Help(panicHelp);
         }
 
         ImGui.Separator();

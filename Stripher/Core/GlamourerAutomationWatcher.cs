@@ -24,7 +24,14 @@ namespace Stripher.Core;
 /// </summary>
 public sealed class GlamourerAutomationWatcher : IDisposable
 {
-    private const double PollSeconds = 2;
+    private const double PollSeconds     = 2;
+    private const double FastPollSeconds = 0.5;
+
+    /// <summary> Set by the plugin: true while Stripher waits for Glamourer to save automation.json, so the file is checked more often. </summary>
+    public Func<bool>? FastPoll { get; set; }
+
+    /// <summary> Goes up by one each time Glamourer's automation file has been read again (after the template check that follows it). </summary>
+    public int ReloadCount { get; private set; }
 
     /// <summary> Penumbra.GameData WorldId.AnyWorld: a set for "this name on any world". </summary>
     private const ushort AnyWorld = ushort.MaxValue;
@@ -92,7 +99,7 @@ public sealed class GlamourerAutomationWatcher : IDisposable
 
     private void OnUpdate(IFramework framework)
     {
-        if ((DateTime.UtcNow - _lastPoll).TotalSeconds < PollSeconds)
+        if ((DateTime.UtcNow - _lastPoll).TotalSeconds < (FastPoll?.Invoke() == true ? FastPollSeconds : PollSeconds))
             return;
 
         _lastPoll = DateTime.UtcNow;
@@ -108,8 +115,21 @@ public sealed class GlamourerAutomationWatcher : IDisposable
 
     private void Poll()
     {
-        ReloadIfChanged();
+        var reloaded = ReloadIfChanged();
+        try
+        {
+            Evaluate();
+        }
+        finally
+        {
+            // Counted after the template check, so anyone waiting on a reload sees the switch already made.
+            if (reloaded)
+                ++ReloadCount;
+        }
+    }
 
+    private void Evaluate()
+    {
         var player = _objects.LocalPlayer;
         if (player == null)
         {
@@ -165,7 +185,7 @@ public sealed class GlamourerAutomationWatcher : IDisposable
         var designName = DesignName(design);
         _log.Information($"Glamourer automation '{setName}' has '{designName}' on top; switched to strip template '{template.Name}'.");
         _chat.Print($"[Stripher] Glamourer automation \"{setName}\" is using \"{designName}\", so Stripher now uses the strip template \"{template.Name}\"."
-          + (_sessionActive() ? " It takes over from your next fight." : string.Empty));
+          + (_sessionActive() ? " It takes over when stripping next starts over (new outfit or next fight)." : string.Empty));
     }
 
     // ---------------------------------------------------------------- design names
@@ -226,7 +246,8 @@ public sealed class GlamourerAutomationWatcher : IDisposable
         return category.ExcelPage.ReadBool(category.RowOffset + 4 + job);
     }
 
-    private void ReloadIfChanged()
+    /// <summary> Reads the file again if it changed. Returns whether it was read. </summary>
+    private bool ReloadIfChanged()
     {
         if (!File.Exists(FilePath))
         {
@@ -234,12 +255,12 @@ public sealed class GlamourerAutomationWatcher : IDisposable
             _sets        = [];
             SetNames     = [];
             _fileStamp   = DateTime.MinValue;
-            return;
+            return false;
         }
 
         var stamp = File.GetLastWriteTimeUtc(FilePath);
         if (stamp == _fileStamp)
-            return;
+            return false;
 
         try
         {
@@ -250,10 +271,12 @@ public sealed class GlamourerAutomationWatcher : IDisposable
             SetNames     = _sets.Select(s => s.Name).Distinct().ToList();
             FileReadable = true;
             _fileStamp   = stamp;
+            return true;
         }
         catch (Exception ex)
         {
             _log.Debug($"Could not read Glamourer's automation.json yet: {ex.Message}");
+            return false;
         }
     }
 

@@ -57,7 +57,7 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 
 ## Not verifiable from source (needs an in-game test)
 
-- That Stripher picks up an automation switch within a few seconds (it depends on when Glamourer saves `automation.json`).
+- That Stripher picks up an automation switch in time. From source: `AutoDesignManager.Save` uses `SaveService.DelaySave`, and Luna's `StandardDelay` is 10 seconds in release builds (2 in debug), so the file changes about 10 seconds after the switch. After a new outfit mid-fight, Stripher waits up to 12 seconds (checking every 0.5 s) before restarting.
 
 - What the game's own "weapon visible" toggle hides while a weapon is **drawn** in combat.
 - ContentType row ids (2 dungeons, 4 trials, 5 raids, 6 PvP, 21 deep dungeons, 28 ultimate) are game data. The settings window shows the detected category so it can be checked.

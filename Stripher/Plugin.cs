@@ -1,3 +1,4 @@
+using System.Linq;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
@@ -47,7 +48,10 @@ public sealed class Plugin : IDalamudPlugin
             () => Controller.SessionActive)
         {
             DesignListSource = () => Glamourer.IsAvailable ? Glamourer.GetDesignList() : null,
+            FastPoll         = () => Controller.RestartWaitLeft != null,
         };
+        Controller.AutomationReloadCount = () => Automation.ReloadCount;
+        Controller.AutomationLinksInUse  = () => Configuration.Templates.Any(t => t.AutomationLinks.Count > 0);
 
         ConfigWindow = new ConfigWindow(this, DataManager);
         WindowSystem.AddWindow(ConfigWindow);

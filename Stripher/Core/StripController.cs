@@ -31,6 +31,19 @@ public sealed class StripController : IDisposable
     private readonly Random            _random = new();
 
     private Session? _session;
+
+    /// <summary> A restart after a new outfit, waiting for Glamourer to save which automation design is on (see CheckAppearance). </summary>
+    private PendingRestart? _pending;
+
+    /// <summary> Set by the plugin: how many times Glamourer's automation file has been read, and whether any template has automation links. </summary>
+    public Func<int>? AutomationReloadCount { get; set; }
+    public Func<bool>? AutomationLinksInUse { get; set; }
+
+    /// <summary>
+    /// Glamourer writes automation.json 10 seconds after a change in its release build (Luna/Files/SaveService.cs, StandardDelay;
+    /// AutoDesignManager.Save uses DelaySave), and Stripher checks the file every half second while waiting. 12 seconds covers that.
+    /// </summary>
+    private const double RestartWaitSeconds = 12;
     private uint?    _prevHp;
     private uint     _prevMaxHp;
     private DateTime? _outOfCombatSince;
@@ -102,6 +115,10 @@ public sealed class StripController : IDisposable
     public bool SessionComplete
         => _session?.Complete ?? false;
 
+    /// <summary> Seconds left before a restart after a new outfit, or null when not waiting. </summary>
+    public double? RestartWaitLeft
+        => _pending is { } p ? Math.Max(0, RestartWaitSeconds - (DateTime.UtcNow - p.Since).TotalSeconds) : null;
+
     /// <summary> The template the running session uses (it keeps it until the session ends). </summary>
     public string? SessionTemplateName
         => _session?.Template.Name;
@@ -110,6 +127,13 @@ public sealed class StripController : IDisposable
 
     public void CommandRedress()
     {
+        if (_pending != null)
+        {
+            _pending = null;
+            Print("Stopped waiting to restart after the new outfit.");
+            return;
+        }
+
         if (_session == null)
         {
             Print("Nothing to redress: no strip session is active.");
@@ -123,6 +147,7 @@ public sealed class StripController : IDisposable
     {
         _config.Panicked = true;
         _config.Save();
+        _pending = null;
         if (_session != null)
             Redress("panic", silent: true);
         Print("PANIC: redressed and disarmed. Nothing will be stripped until /stripher resume.");
@@ -144,6 +169,7 @@ public sealed class StripController : IDisposable
     /// <summary> Called by the config window when the master switch is turned off. </summary>
     public void OnDisabled()
     {
+        _pending = null;
         if (_session != null)
             Redress("Stripher disabled", silent: false);
     }
@@ -214,6 +240,20 @@ public sealed class StripController : IDisposable
             _prevMaxHp = maxHp;
         }
 
+        if (_pending is { } pending)
+        {
+            if (!inCombat || dead || !IsArmed())
+            {
+                _pending = null;
+            }
+            else if (AutomationReloadCount?.Invoke() != pending.ReloadCount
+                  || (DateTime.UtcNow - pending.Since).TotalSeconds >= RestartWaitSeconds)
+            {
+                _pending = null;
+                RestartAfterNewOutfit(pending, player.ObjectIndex, player.MaxHp);
+            }
+        }
+
         if (_session == null)
             return;
 
@@ -239,6 +279,13 @@ public sealed class StripController : IDisposable
 
     private void OnDamage(uint damage, int objectIndex, uint maxHp)
     {
+        // Waiting to restart after a new outfit: keep the damage and count it once the new session starts.
+        if (_pending != null)
+        {
+            _pending.Damage += damage;
+            return;
+        }
+
         if (_session == null && !StartSession(objectIndex, maxHp))
             return;
 
@@ -732,8 +779,21 @@ public sealed class StripController : IDisposable
                     newBaseline.Slots[key] = v;
 
             Redress("new outfit detected", silent: true, newBaseline);
-            StartSessionWithBaseline(newBaseline, maxHp, s.Template);
-            Print("New outfit detected: it is the new baseline, stripping starts over.");
+
+            // The new outfit may come from a different Glamourer automation design, which can mean a different strip template.
+            // Glamourer applies the design at once but saves automation.json only later, so the restart waits for that save
+            // (or a timeout) before it picks the template. Only worth it when some template is linked to automation designs.
+            var restart = new PendingRestart(newBaseline, DateTime.UtcNow, AutomationReloadCount?.Invoke() ?? 0);
+            if (_config.FollowGlamourerAutomation && AutomationLinksInUse?.Invoke() == true)
+            {
+                _pending = restart;
+                Print("New outfit detected: waiting a few seconds for Glamourer's automation, then stripping starts over.");
+            }
+            else
+            {
+                RestartAfterNewOutfit(restart, objectIndex, maxHp);
+            }
+
             return;
         }
 
@@ -781,6 +841,20 @@ public sealed class StripController : IDisposable
         _log.Information($"Re-stripped {redressed.Count} slot(s){(weaponBack ? " and the weapon" : string.Empty)}.");
         if (_config.ChatFeedback)
             Print("Something put your clothes back on, so Stripher took them off again.");
+    }
+
+    /// <summary> Start over from the new outfit with the template that is active now, and count the damage taken while waiting. </summary>
+    private void RestartAfterNewOutfit(PendingRestart restart, int objectIndex, uint maxHp)
+    {
+        StartSessionWithBaseline(restart.Baseline, maxHp);
+        Print($"New outfit is the new baseline: stripping starts over with the template \"{_session!.Template.Name}\".");
+        if (restart.Damage > 0)
+            OnDamage((uint)Math.Min(uint.MaxValue, restart.Damage), objectIndex, maxHp);
+    }
+
+    private sealed record PendingRestart(AppearanceSnapshot Baseline, DateTime Since, int ReloadCount)
+    {
+        public double Damage { get; set; }
     }
 
     /// <summary> Guards against a tug of war with another plugin: at most a few re-strips in a short time, then give up for this session. </summary>

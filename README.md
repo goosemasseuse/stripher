@@ -70,7 +70,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
   - **Template settings:** each template can also have its own damage threshold, sequencing and strip target. "Use default" is ticked for new templates, which means the General / Advanced tab setting is used. Content types and redress settings are always shared.
   - The template in use is shown in green. Select another and click **Use this template**, or double-click it in the list. Buttons under the list create, duplicate, move and delete templates (hold **Ctrl** to delete).
   - **Glamourer automation links:** link a template to one or more designs inside your Glamourer automation sets (pick the set, then the design; both lists can be searched). Stripher looks at your character's enabled set: a design counts as on when any of its boxes in Glamourer's Application column is ticked (the first box ticks them all) and its job or gearset condition matches. If several linked designs are on, the one highest in Glamourer's list wins, the same as in Glamourer. Stripher switches to that design's template (also when you log in) and says so in chat. A template you pick by hand stays until that changes. Automatic switching can be turned off in the Advanced tab.
-  - A switch during a fight takes effect from the next fight; the fight in progress keeps its template.
+  - A switch during a fight takes effect when stripping next starts over: on a new outfit (see below) or in the next fight.
   - Settings from 0.1.7 and older become a template called "Default".
 - **Order:** the slots in the order you set (up and down arrows). Lock a slot to leave it alone: locked slots move down into a separate "Locked" group, and a slot you unlock joins the end of the strip order. Slots already empty at the start are skipped.
 - **At the same time (linked steps):** any Replace stage, a Strip slot's strip, or a final strip can be set to happen together with another slot's stage or strip ("Happens: With Legs, stage 3"). It waits for that step and then happens in the same strip step. Example: Shoes "stirrups off" together with Legs "tights off". If the linked slot still has earlier stages waiting, they happen in that same step first, in order. If the partner slot is locked, or its stage no longer exists, the link does nothing and the step happens on its own turn (a yellow note says so); deleting the partner stage removes the link.
@@ -80,7 +80,8 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
   - **Penumbra mod option:** set one option group of one Penumbra mod (for example Pristine, then Torn, then Shredded). The mod is enabled too.
   - The two Penumbra types use Penumbra's **temporary** settings with Stripher's key: your saved Penumbra setup is never edited, and redress removes them all at once and redraws you. The change applies to the collection your character uses, so anyone else using that same collection sees it too.
 - **Sequencing:** *Interleaved* (default) takes one step from each slot in turn, coming back to Replace slots until their stages run out. *Consecutive* finishes a slot completely before moving to the next. When every slot is done, the last step hides the weapon (if it was visible and the option is on).
-- **Outfit change mid-session:** if a slot changes that Stripher did not change (for example a gearset swap on slots that were still on), that becomes the new baseline and stripping restarts. Sensitivity sets how many slots must change at once.
+- **Outfit change mid-session:** if a slot changes that Stripher did not change (for example a gearset swap on slots that were still on), that becomes the new baseline and stripping restarts with the template in use at that moment. Sensitivity sets how many slots must change at once.
+  - If any template is linked to Glamourer automation designs, the restart first waits up to 12 seconds. Glamourer puts the new design on at once but only saves which design is on about 10 seconds later, and Stripher needs that save to pick the right template. Damage taken while waiting still counts. The settings window shows the countdown.
 - **Redress options:** manual always; optionally after N seconds out of combat; optionally when you die (which covers wipes).
 - **Safety:** unloading or disabling the plugin redresses you. If the game crashed mid-session, the next login removes Stripher's leftover Penumbra settings (and any lock left by 0.1.6 or older) and tells you in chat; Glamourer's own revert button then cleans up the look.
 
@@ -89,7 +90,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 ## ⚠️ Known limits and assumptions — *(v0.1)*
 
 - Damage counts only **in combat**. Fall damage outside combat is ignored. Damage from a DoT you put on yourself during combat would count (source attribution is the deferred stretch goal).
-- Content types come from the game's data. Savage/Ultimate is detected by ContentType 28 or "(Savage)"/"(Ultimate)" in the duty name, which only works on an **English** client. Alliance raids are detected as raids with more than 8 players. The "Here:" line shows what it detected.
+- Content types come from the game's data. Savage/Ultimate is detected by ContentType 28 or "(Savage)"/"(Ultimate)" in the duty name, which only works on an **English** client. Alliance raids are detected as raids with more than 8 players. The "Current Location:" part of the top line shows what it detected.
 - HP drops in the same frame that your max HP changes (level sync, some buffs) are not counted.
 - The slot reorder uses up and down arrows rather than drag and drop.
 - After redress, slots that came from a Glamourer design are put back as manual Glamourer changes. Slots that were your normal game gear go back to following your game gear.
@@ -115,7 +116,7 @@ Open an issue at https://github.com/goosemasseuse/stripher/issues and include:
 
 - **"Glamourer not found" in red:** make sure Glamourer is installed and enabled in `/xlplugins`.
 - **Build says it cannot find Dalamud:** run the game with Dalamud once first. If XIVLauncher is installed in a non-default place, set an environment variable `DALAMUD_HOME` to the folder that contains `Dalamud.dll`.
-- **Nothing happens when hit:** check the top line says **Armed**, the content type shown is ticked, and that you are actually in combat (the mob must have aggro).
+- **Nothing happens when hit:** check the top line says **Status: Armed!**, the content type shown is ticked, and that you are actually in combat (the mob must have aggro).
 
 ---
 
