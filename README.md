@@ -4,14 +4,14 @@
 
 <p align="center">By Foxxy (goosemasseuse)</p>
 
-Stripher empties or replaces your Glamourer gear slots one at a time as **you** take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for \"damaged clothing\" mod stages). Sync plugins (Mare and similar) pick it up from Glamourer and Penumbra like any other appearance change.
+Stripher empties or replaces your Glamourer gear slots one at a time as **you** take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for "damaged clothing" mod stages). Sync plugins (Mare and similar) pick it up from Glamourer and Penumbra like any other appearance change.
 
 - **Requires:** XIVLauncher + Dalamud (API 15), **Glamourer**.
 - **Optional:** **Penumbra**, only for "damaged mod" stages (kinds B and C).
 
 ---
 
-## 1. Install (players)
+## 📦 Install — *for players*
 
 1. In game, type `/xlsettings` and open the **Experimental** tab.
 2. Under **Custom Plugin Repositories**, paste this URL, click **+**, make sure its **Enabled** box is ticked, then **Save and Close**:
@@ -27,13 +27,13 @@ Updates arrive through the plugin installer like any other plugin.
 
 ---
 
-## 2. Build it yourself (developers)
+## 🛠️ Build it yourself — *for developers*
 
 See [docs/DEVELOPING.md](docs/DEVELOPING.md) for building in Visual Studio, loading it as a dev plugin, and publishing a release.
 
 ---
 
-## 3. In-game testing
+## 🧪 In-game testing
 
 **Step by step:**
 
@@ -48,7 +48,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 ---
 
-## 4. Commands
+## ⌨️ Commands
 
 | Command | What it does |
 |---|---|
@@ -59,7 +59,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 ---
 
-## 5. Behaviour (v0.1)
+## ⚙️ Behaviour — *(v0.1)*
 
 - **Damage:** every frame Stripher compares your HP to the previous frame. HP lost **while in combat** and in an enabled content type is added up. Healing is ignored. Each time the total reaches the threshold, one step happens and the rest carries over. If one huge hit crosses several thresholds, the steps are queued and applied 400 ms apart (adjustable).
 - **Threshold:** a % of max HP (sampled when the session starts) or a fixed HP number, with optional random jitter.
@@ -81,7 +81,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 ---
 
-## 6. Known limits and assumptions in v0.1
+## ⚠️ Known limits and assumptions — *(v0.1)*
 
 - Damage counts only **in combat**. Fall damage outside combat is ignored. Damage from a DoT you put on yourself during combat would count (source attribution is the deferred stretch goal).
 - Content types come from the game's data. Savage/Ultimate is detected by ContentType 28 or "(Savage)"/"(Ultimate)" in the duty name, which only works on an **English** client. Alliance raids are detected as raids with more than 8 players. The "Here:" line shows what it detected.
@@ -92,7 +92,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 ---
 
-## 7. Reporting a problem
+## 🐞 Reporting a problem
 
 Open an issue at https://github.com/goosemasseuse/stripher/issues and include:
 
@@ -103,7 +103,7 @@ Open an issue at https://github.com/goosemasseuse/stripher/issues and include:
 
 ---
 
-## Troubleshooting
+## 🔧 Troubleshooting
 
 - **"Glamourer not found" in red:** make sure Glamourer is installed and enabled in `/xlplugins`.
 - **Build says it cannot find Dalamud:** run the game with Dalamud once first. If XIVLauncher is installed in a non-default place, set an environment variable `DALAMUD_HOME` to the folder that contains `Dalamud.dll`.
