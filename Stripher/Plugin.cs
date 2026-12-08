@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
@@ -50,6 +51,10 @@ public sealed class Plugin : IDalamudPlugin
             DesignListSource = () => Glamourer.IsAvailable ? Glamourer.GetDesignList() : null,
             FastPoll         = () => Controller.RestartWaitLeft != null,
         };
+        // The "Raise" status (the accept offer a dead player gets from a raise spell). Status rows 148 and 1140, the same in every
+        // language: Raise / Wiederbeleben / Vie / 蘇生 (xivapi/ffxiv-datamining, csv/{en,de,fr,ja}/Status.csv). Matching by name
+        // would not work in French, where "Vie" is also row 1015, a different status.
+        Controller.RaiseStatusIds = new HashSet<uint> { 148, 1140 };
         Controller.AutomationReloadCount = () => Automation.ReloadCount;
         Controller.AutomationLinksInUse  = () => Configuration.Templates.Any(t => t.AutomationLinks.Count > 0);
 
@@ -91,7 +96,8 @@ public sealed class Plugin : IDalamudPlugin
         switch (args.Trim().ToLowerInvariant())
         {
             case "":
-                ConfigWindow.IsOpen = true;
+                // Like Glamourer's and Penumbra's root commands: opens the window, or closes it if it is already open.
+                ConfigWindow.Toggle();
                 break;
             case "redress":
                 Controller.CommandRedress();

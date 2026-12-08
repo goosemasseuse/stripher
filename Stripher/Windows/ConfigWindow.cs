@@ -91,6 +91,12 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.EndTabItem();
         }
 
+        if (ImGui.BeginTabItem("Roles"))
+        {
+            DrawRoles();
+            ImGui.EndTabItem();
+        }
+
         if (ImGui.BeginTabItem("Advanced"))
         {
             DrawAdvanced();
@@ -122,6 +128,18 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextUnformatted($"  Current Location: {category}{(_config.IsContentEnabled(category) ? string.Empty : " (off)")}");
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(string.IsNullOrEmpty(_plugin.Content.CurrentDutyName) ? "No duty." : _plugin.Content.CurrentDutyName);
+
+        ImGui.SameLine();
+        var role = c.CurrentRole;
+        ImGui.TextUnformatted("  Current Class:");
+        ImGui.SameLine();
+        var classText = $"{CurrentJobName()} ({(role is { } r ? RoleName(r) : "no role")}{(_config.IsRoleEnabled(role) ? string.Empty : ", off")})";
+        if (RoleColor(role) is { } roleColor)
+            ImGui.TextColored(roleColor, classText);
+        else
+            ImGui.TextUnformatted(classText);
+
+        DrawThresholdHere();
 
         var g = _plugin.Glamourer.ApiVersion();
         var p = _plugin.Penumbra.ApiVersion();
@@ -165,6 +183,59 @@ public sealed class ConfigWindow : Window, IDisposable
 
         ImGui.Separator();
     }
+
+    private string CurrentJobName()
+    {
+        if (Plugin.ObjectTable.LocalPlayer is not { ClassJob.IsValid: true } p)
+            return "none";
+
+        var name = p.ClassJob.Value.Name.ExtractText();
+        return name.Length == 0 ? "?" : char.ToUpperInvariant(name[0]) + name[1..];
+    }
+
+    /// <summary> What one piece costs here, right now: the active template's threshold times the multipliers that apply. </summary>
+    private void DrawThresholdHere()
+    {
+        var t        = _config.ActiveTemplate;
+        var settings = _config.ThresholdFor(t);
+        var category = _plugin.Content.Current;
+        var role     = _plugin.Controller.CurrentRole;
+        var content  = t.UseContentMultiplier ? _config.ContentMultiplier(category) : 1f;
+        var roleMul  = t.UseRoleMultiplier ? _config.RoleMultiplier(role) : 1f;
+        var percent  = settings.Mode == ThresholdMode.PercentOfMaxHp;
+        var baseVal  = percent ? settings.Percent : settings.StaticHp;
+        string Show(double v)
+            => percent ? $"{v:0.#}% HP" : $"{v:N0} HP";
+
+        ImGui.TextUnformatted("Damage/Piece:");
+        ImGui.SameLine();
+        ImGui.TextUnformatted(Show(baseVal * content * roleMul));
+        if (!ImGui.IsItemHovered())
+            return;
+
+        var jitter = !settings.Jitter ? string.Empty
+            : percent ? $"\nRandomized by up to +/- {settings.JitterPercent:0.#}% each time."
+            : $"\nRandomized by up to +/- {settings.JitterStaticHp * content * roleMul:N0} HP each time.";
+        ImGui.SetTooltip((percent ? "How much damage, as a share of your max HP," : "How much damage")
+          + " you take before one piece or stage comes off.\n\n"
+          + $"Threshold ({(t.UseDefaultThreshold ? "default" : "template")}): {Show(baseVal)}\n"
+          + $"x{content:0.##}  {CategoryName(category)}{(t.UseContentMultiplier ? string.Empty : " (multiplier off in this template)")}\n"
+          + $"x{roleMul:0.##}  {(role is { } r ? RoleName(r) : "no role")}{(t.UseRoleMultiplier ? string.Empty : " (multiplier off in this template)")}\n"
+          + $"= {Show(baseVal * content * roleMul)}{jitter}");
+    }
+
+    private static readonly Vector4 TankBlue    = new(0.4f, 0.6f, 1f, 1f);
+    private static readonly Vector4 HealerGreen = new(0.4f, 0.9f, 0.4f, 1f);
+    private static readonly Vector4 DpsRed      = new(1f, 0.45f, 0.45f, 1f);
+
+    private static Vector4? RoleColor(RoleType? r)
+        => r switch
+        {
+            RoleType.Tank   => TankBlue,
+            RoleType.Healer => HealerGreen,
+            RoleType.Dps    => DpsRed,
+            _               => null,
+        };
 
     // ------------------------------------------------------------------ general
 
@@ -225,6 +296,26 @@ public sealed class ConfigWindow : Window, IDisposable
             _config.RedressOnDeath = death;
             changed                = true;
         }
+
+        var respawn = _config.RedressOnRespawn;
+        if (ImGui.Checkbox("Also redress when you respawn", ref respawn))
+        {
+            _config.RedressOnRespawn = respawn;
+            changed                  = true;
+        }
+
+        Help("When you come back to life somewhere else: returning to the starting point of a duty, or a PvP respawn. "
+          + "Stripher counts it as a respawn if you come back more than 5 yalms from where you died, or after a loading screen.");
+
+        var revive = _config.RedressOnRevive;
+        if (ImGui.Checkbox("Also redress when someone revives you", ref revive))
+        {
+            _config.RedressOnRevive = revive;
+            changed                 = true;
+        }
+
+        Help("When a healer raises you where you fell. With \"when you die\" on, you are already dressed by then, so these two only "
+          + "matter when it is off.");
 
         var chat = _config.ChatFeedback;
         if (ImGui.Checkbox("Chat message for every step", ref chat))
@@ -571,6 +662,23 @@ public sealed class ConfigWindow : Window, IDisposable
             changed |= EnumCombo("Sequencing", t.Sequencing, v => t.Sequencing = v, SequencingName);
             ImGui.Unindent();
         }
+
+        var useContent = t.UseContentMultiplier;
+        if (ImGui.Checkbox("Apply content type multipliers (Content Types tab)", ref useContent))
+        {
+            t.UseContentMultiplier = useContent;
+            changed                = true;
+        }
+
+        var useRole = t.UseRoleMultiplier;
+        if (ImGui.Checkbox("Apply role multipliers (Roles tab)", ref useRole))
+        {
+            t.UseRoleMultiplier = useRole;
+            changed             = true;
+        }
+
+        Help("These multiply the damage threshold above, whether it is the default or this template's own. With every multiplier "
+          + "at x1 they change nothing.");
 
         var defTarget = t.UseDefaultStripTarget;
         if (ImGui.Checkbox("Use default strip target (Advanced tab)", ref defTarget))
@@ -1111,19 +1219,94 @@ public sealed class ConfigWindow : Window, IDisposable
     private void DrawContent()
     {
         ImGui.TextWrapped("Damage only counts in the content types ticked here (and only while you are in combat).");
+        ImGui.TextWrapped("The multiplier scales the damage threshold there: x2 needs twice the damage per piece, x0.5 half. "
+          + "Templates can ignore it (Strip Order tab > Template settings).");
+        ImGui.Spacing();
         var changed = false;
+        var sliderX = 230 * ImGuiHelpers.GlobalScale;
         foreach (var category in Enum.GetValues<ContentCategory>())
         {
+            ImGui.PushID((int)category);
             var on = _config.IsContentEnabled(category);
             if (ImGui.Checkbox(CategoryName(category), ref on))
             {
                 _config.EnabledContent[category] = on;
                 changed                          = true;
             }
+
+            if (on)
+            {
+                ImGui.SameLine(sliderX);
+                var m = _config.ContentMultiplier(category);
+                if (MultiplierSlider(ref m))
+                {
+                    _config.ContentMultipliers[category] = m;
+                    changed                              = true;
+                }
+            }
+
+            ImGui.PopID();
         }
 
         if (changed)
             _config.Save();
+    }
+
+    private void DrawRoles()
+    {
+        ImGui.TextWrapped("Damage only counts while you play a role ticked here. Crafters and gatherers always count, with x1.");
+        ImGui.TextWrapped("The multiplier scales the damage threshold for that role, for example x3 for tanks, who take far more "
+          + "damage. Templates can ignore it (Strip Order tab > Template settings).");
+        ImGui.Spacing();
+        var changed = false;
+        var sliderX = 230 * ImGuiHelpers.GlobalScale;
+        foreach (var role in Enum.GetValues<RoleType>())
+        {
+            ImGui.PushID((int)role);
+            var on = _config.IsRoleEnabled(role);
+            if (ImGui.Checkbox(RoleName(role), ref on))
+            {
+                _config.EnabledRoles[role] = on;
+                changed                    = true;
+            }
+
+            if (on)
+            {
+                ImGui.SameLine(sliderX);
+                var m = _config.RoleMultiplier(role);
+                if (MultiplierSlider(ref m))
+                {
+                    _config.RoleMultipliers[role] = m;
+                    changed                       = true;
+                }
+            }
+
+            ImGui.PopID();
+        }
+
+        if (changed)
+            _config.Save();
+    }
+
+    private static string RoleName(RoleType r)
+        => r switch
+        {
+            RoleType.Tank   => "Tank",
+            RoleType.Healer => "Healer",
+            _               => "DPS",
+        };
+
+    /// <summary> A x0.1 to x10 slider. Logarithmic, so x1 sits in the middle and small values are as easy to pick as large ones. </summary>
+    private static bool MultiplierSlider(ref float value)
+    {
+        ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+        var v = value;
+        if (!ImGui.SliderFloat("##multiplier", ref v, Configuration.MinMultiplier, Configuration.MaxMultiplier, "x%.2f",
+                ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp))
+            return false;
+
+        value = Math.Clamp(v, Configuration.MinMultiplier, Configuration.MaxMultiplier);
+        return true;
     }
 
     private static string CategoryName(ContentCategory c)

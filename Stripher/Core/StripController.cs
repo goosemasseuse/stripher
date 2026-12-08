@@ -47,6 +47,31 @@ public sealed class StripController : IDisposable
     private uint?    _prevHp;
     private uint     _prevMaxHp;
     private DateTime? _outOfCombatSince;
+
+    // Death tracking, to tell a respawn (you come back somewhere else) from a revive (raised where you fell).
+    private bool                 _wasDead;
+    private System.Numerics.Vector3 _deathPosition;
+    private uint                 _deathTerritory;
+    private bool                 _transitionWhileDead;
+
+    private bool _raiseSeenWhileDead;
+
+    /// <summary> Coming back within this distance of where you died, without a Raise offer, is a revive (healer limit break). </summary>
+    private const float RespawnDistance = 5f;
+
+    /// <summary> A raise teleports you to the healer (30-yalm cast range); this leaves room for the healer moving afterwards. </summary>
+    private const float RaiseTeleportDistance = 60f;
+
+    /// <summary> Set by the plugin: the Status sheet rows named "Raise", the offer a dead player gets from a raise spell. </summary>
+    public IReadOnlySet<uint> RaiseStatusIds { get; set; } = new HashSet<uint>();
+
+    /// <summary> Your current role, or null for jobs without one (crafters, gatherers) or when not logged in. </summary>
+    public RoleType? CurrentRole
+        => _objects.LocalPlayer is { } p && p.ClassJob.IsValid ? Configuration.RoleFromSheet(p.ClassJob.Value.Role) : null;
+
+    /// <summary> The threshold multiplier of the running session. </summary>
+    public double SessionMultiplier
+        => _session?.Multiplier ?? 1;
     private bool     _selfWriting;
     private bool     _stateDirty;
     private DateTime _stateDirtyAt;
@@ -204,6 +229,40 @@ public sealed class StripController : IDisposable
         var dead = player.IsDead || player.CurrentHp == 0 || _condition[ConditionFlag.Unconscious];
         var transitioning = _condition[ConditionFlag.BetweenAreas] || _condition[ConditionFlag.BetweenAreas51];
 
+        // Death and coming back. Dalamud has no respawn or raise flag (Game/ClientState/Conditions/ConditionFlag.cs), so:
+        // - A raise spell gives the dead player the "Raise" status (the accept offer) and, once accepted, teleports them to the
+        //   healer, who cast from up to 30 yalms away. So: a Raise offer seen while dead, and coming back nearby, is a revive.
+        // - The healer limit break gives no offer and no teleport, so coming back on the spot is a revive too.
+        // - Anything else (a loading screen, another zone, coming back far away) is a respawn: return to the starting point, PvP.
+        if (dead)
+        {
+            if (!_wasDead)
+            {
+                _wasDead             = true;
+                _deathPosition       = player.Position;
+                _deathTerritory      = _clientState.TerritoryType;
+                _transitionWhileDead = false;
+                _raiseSeenWhileDead  = false;
+            }
+
+            _transitionWhileDead |= transitioning;
+            if (RaiseStatusIds.Count > 0)
+                foreach (var status in player.StatusList)
+                    if (RaiseStatusIds.Contains(status.StatusId))
+                        _raiseSeenWhileDead = true;
+        }
+        else if (_wasDead && !transitioning)
+        {
+            _wasDead = false;
+            var distance = System.Numerics.Vector3.Distance(player.Position, _deathPosition);
+            var revive = !_transitionWhileDead
+             && _clientState.TerritoryType == _deathTerritory
+             && (distance <= RespawnDistance || _raiseSeenWhileDead && distance <= RaiseTeleportDistance);
+            var respawn = !revive;
+            if (_session != null && (respawn ? _config.RedressOnRespawn : _config.RedressOnRevive))
+                Redress(respawn ? "you respawned" : "you were revived", silent: false);
+        }
+
         // Redress modes.
         if (_session != null)
         {
@@ -275,7 +334,7 @@ public sealed class StripController : IDisposable
     }
 
     private bool IsArmed()
-        => _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current);
+        => _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current) && _config.IsRoleEnabled(CurrentRole);
 
     private void OnDamage(uint damage, int objectIndex, uint maxHp)
     {
@@ -295,7 +354,7 @@ public sealed class StripController : IDisposable
         {
             s.Accumulator -= s.Threshold;
             s.PendingSteps++;
-            s.Threshold = NextThreshold(s.BaseThreshold, s.Template);
+            s.Threshold = NextThreshold(s.BaseThreshold, s.Template) * s.Multiplier;
         }
     }
 
@@ -350,12 +409,14 @@ public sealed class StripController : IDisposable
             Baseline      = baseline,
             Expected      = baseline.Clone(),
             BaseThreshold = Math.Max(1, baseThreshold),
+            Multiplier    = _config.MultiplierFor(template, _content.Current, CurrentRole),
             Template      = template,
             Slots         = BuildSlotQueues(baseline, template),
             WeaponDone    = !template.HideWeaponAtEnd || !baseline.WeaponVisible,
         };
-        _session.Threshold = NextThreshold(_session.BaseThreshold, template);
-        _log.Information($"Session started in {_content.Current} with template '{template.Name}'; threshold {_session.Threshold:F0} HP.");
+        _session.Threshold = NextThreshold(_session.BaseThreshold, template) * _session.Multiplier;
+        _log.Information($"Session started in {_content.Current} as {CurrentRole?.ToString() ?? "no role"} with template '{template.Name}'; "
+          + $"threshold {_session.Threshold:F0} HP (x{_session.Multiplier:F2}).");
     }
 
     private List<SlotRuntime> BuildSlotQueues(AppearanceSnapshot baseline, StripTemplate template)
@@ -925,6 +986,9 @@ public sealed class StripController : IDisposable
         public required AppearanceSnapshot Baseline;
         public AppearanceSnapshot Expected = new();
         public required double BaseThreshold;
+
+        /// <summary> Content type and role multipliers, fixed for the session (like max HP). Applied after jitter. </summary>
+        public double Multiplier = 1;
         public double Threshold;
         public double Accumulator;
         public int PendingSteps;

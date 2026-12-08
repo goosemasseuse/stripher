@@ -82,6 +82,14 @@ public enum StripTarget
     SmallclothesNpc,
 }
 
+/// <summary> Combat role, from the ClassJob sheet's Role column (1 tank, 2 and 3 DPS, 4 healer; Penumbra.GameData/Structs/Job.cs). </summary>
+public enum RoleType
+{
+    Tank,
+    Healer,
+    Dps,
+}
+
 public enum ContentCategory
 {
     Dungeon,
@@ -255,6 +263,12 @@ public class StripTemplate
     public bool UseDefaultSequencing { get; set; } = true;
     public SequencingMode Sequencing { get; set; } = SequencingMode.Interleaved;
 
+    /// <summary> Multiply this template's threshold by the content type's multiplier (Content Types tab). </summary>
+    public bool UseContentMultiplier { get; set; } = true;
+
+    /// <summary> Multiply this template's threshold by the role's multiplier (Roles tab). </summary>
+    public bool UseRoleMultiplier { get; set; } = true;
+
     public bool UseDefaultStripTarget { get; set; } = true;
     public StripTarget StripTarget { get; set; } = StripTarget.Nothing;
 
@@ -276,6 +290,8 @@ public class StripTemplate
             UseDefaultSequencing  = UseDefaultSequencing,
             Sequencing            = Sequencing,
             UseDefaultStripTarget = UseDefaultStripTarget,
+            UseContentMultiplier  = UseContentMultiplier,
+            UseRoleMultiplier     = UseRoleMultiplier,
             StripTarget           = StripTarget,
         };
 
@@ -381,6 +397,12 @@ public class Configuration : IPluginConfiguration
     public int RedressOutOfCombatSeconds { get; set; } = 30;
     public bool RedressOnDeath { get; set; }
 
+    /// <summary> Redress when you come back to life somewhere else: return to the starting point, PvP respawn. </summary>
+    public bool RedressOnRespawn { get; set; }
+
+    /// <summary> Redress when someone raises you where you fell. </summary>
+    public bool RedressOnRevive { get; set; }
+
     // Strip templates
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<StripTemplate> Templates { get; set; } = [];
@@ -442,6 +464,43 @@ public class Configuration : IPluginConfiguration
     public bool IsContentEnabled(ContentCategory c)
         => !EnabledContent.TryGetValue(c, out var v) || v;
 
+    public const float MinMultiplier = 0.1f;
+    public const float MaxMultiplier = 10f;
+
+    /// <summary> Damage threshold multiplier per content type: above 1 strips slower, below 1 faster. </summary>
+    public Dictionary<ContentCategory, float> ContentMultipliers { get; set; } =
+        Enum.GetValues<ContentCategory>().ToDictionary(c => c, _ => 1f);
+
+    public Dictionary<RoleType, bool> EnabledRoles { get; set; } =
+        Enum.GetValues<RoleType>().ToDictionary(r => r, _ => true);
+
+    public Dictionary<RoleType, float> RoleMultipliers { get; set; } =
+        Enum.GetValues<RoleType>().ToDictionary(r => r, _ => 1f);
+
+    public float ContentMultiplier(ContentCategory c)
+        => ContentMultipliers.TryGetValue(c, out var v) ? Math.Clamp(v, MinMultiplier, MaxMultiplier) : 1f;
+
+    /// <summary> Jobs without a combat role (crafters, gatherers) are always enabled with x1. </summary>
+    public bool IsRoleEnabled(RoleType? r)
+        => r is not { } role || !EnabledRoles.TryGetValue(role, out var v) || v;
+
+    public float RoleMultiplier(RoleType? r)
+        => r is { } role && RoleMultipliers.TryGetValue(role, out var v) ? Math.Clamp(v, MinMultiplier, MaxMultiplier) : 1f;
+
+    /// <summary> The multiplier a template's threshold gets here, with this role. </summary>
+    public float MultiplierFor(StripTemplate t, ContentCategory c, RoleType? r)
+        => (t.UseContentMultiplier ? ContentMultiplier(c) : 1f) * (t.UseRoleMultiplier ? RoleMultiplier(r) : 1f);
+
+    /// <summary> ClassJob sheet Role column to a role: 1 tank, 2 melee and 3 ranged DPS, 4 healer, anything else none. </summary>
+    public static RoleType? RoleFromSheet(byte role)
+        => role switch
+        {
+            1     => RoleType.Tank,
+            2 or 3 => RoleType.Dps,
+            4     => RoleType.Healer,
+            _     => null,
+        };
+
     /// <summary> Upgrade older settings and repair hand edits: at least one template, every slot exactly once, a valid active template. </summary>
     public void Normalize()
     {
@@ -479,7 +538,16 @@ public class Configuration : IPluginConfiguration
             ActiveTemplateId = Templates[0].Id;
 
         foreach (var c in Enum.GetValues<ContentCategory>())
+        {
             EnabledContent.TryAdd(c, true);
+            ContentMultipliers.TryAdd(c, 1f);
+        }
+
+        foreach (var r in Enum.GetValues<RoleType>())
+        {
+            EnabledRoles.TryAdd(r, true);
+            RoleMultipliers.TryAdd(r, 1f);
+        }
     }
 
     public void Save()

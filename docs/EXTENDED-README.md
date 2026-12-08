@@ -54,7 +54,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 | Command | What it does |
 |---|---|
-| `/stripher` | Open the settings window. |
+| `/stripher` | Open the settings window, or close it if it is already open. |
 | `/stripher redress` | Put everything back to the outfit you had when stripping started, reset the session. Stays armed. |
 | `/stripher panic` | Redress **and** disarm. Nothing strips until resumed. Survives reloads. |
 | `/stripher resume` (or `unpanic`) | Re-arm after a panic. |
@@ -65,6 +65,8 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 - **Damage:** every frame Stripher compares your HP to the previous frame. HP lost **while in combat** and in an enabled content type is added up. Healing is ignored. Each time the total reaches the threshold, one step happens and the rest carries over. If one huge hit crosses several thresholds, the steps are queued and applied 400 ms apart (adjustable).
 - **Threshold:** a % of max HP (sampled when the session starts) or a fixed HP number, with optional random jitter.
+  - **Multipliers:** each content type (Content Types tab) and each role (Roles tab: Tank, Healer, DPS) has a multiplier from x0.1 to x10, x1 by default. The threshold is multiplied by both, after jitter, for example 25% x 1.5 (Savage) x 3 (Tank) = 112.5% of max HP per piece. Content type and role are taken when the session starts. Each template can turn either multiplier off (Template settings, both on by default). The top of the window shows the result as "Damage/Piece" (hover it for the breakdown), and your current class in its role color.
+  - **Roles:** from the game's ClassJob sheet, Role column: 1 tank, 2 and 3 DPS, 4 healer (same mapping as `Penumbra.GameData/Structs/Job.cs`). Unticking a role on the Roles tab stops Stripher for that role. Crafters, gatherers and other jobs with no role always count, with x1.
 - **Session start:** your first qualifying damage. At that moment Stripher snapshots your Glamourer appearance as the **baseline** that redress restores.
 - **Staying stripped:** Stripher's changes are manual Glamourer changes, so redraws and automation reapplies leave them alone. If something does put clothes you lost back on (a job or gearset change back to the same gear, a zone change with Glamourer's "revert manual changes" option, an automation edit), Stripher takes them off again. You can turn this off in Advanced. To dress on purpose, use `/stripher redress`.
 - **Mare and Lightless:** your appearance is never locked, so sync plugins read your stripped look and other players see it.
@@ -84,7 +86,8 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 - **Sequencing:** *Interleaved* (default) takes one step from each slot in turn, coming back to Replace slots until their stages run out. *Consecutive* finishes a slot completely before moving to the next. When every slot is done, the last step hides the weapon (if it was visible and the option is on).
 - **Outfit change mid-session:** if a slot changes that Stripher did not change (for example a gearset swap on slots that were still on), that becomes the new baseline and stripping restarts with the template in use at that moment. Sensitivity sets how many slots must change at once.
   - If any template is linked to Glamourer automation designs, the restart first waits up to 12 seconds. Glamourer puts the new design on at once but only saves which design is on about 10 seconds later, and Stripher needs that save to pick the right template. Damage taken while waiting still counts. The settings window shows the countdown.
-- **Redress options:** manual always; optionally after N seconds out of combat; optionally when you die (which covers wipes).
+- **Redress options:** manual always; optionally after N seconds out of combat; optionally when you die (which covers wipes); optionally when you respawn, or when someone revives you.
+  - Dalamud has no flag that says how you came back to life, so Stripher works it out. A raise spell gives the dead player the **Raise** status (the offer to accept) and, once accepted, teleports them to the healer, who cast from up to 30 yalms away. A healer limit break revives you on the spot, with no offer. So it is a **revive** if you come back in the same zone without a loading screen, and either within 5 yalms of where you died, or within 60 yalms after a Raise offer. Anything else is a **respawn** (return to the starting point, PvP respawn). The Raise status is Status rows 148 and 1140, which are the same in every client language (Raise / Wiederbeleben / Vie / 蘇生). Edge cases: respawning within 5 yalms of where you died counts as a revive; declining a raise and then respawning within 60 yalms also counts as a revive.
 - **Safety:** unloading or disabling the plugin redresses you. If the game crashed mid-session, the next login removes Stripher's leftover Penumbra settings (and any lock left by 0.1.6 or older) and tells you in chat; Glamourer's own revert button then cleans up the look.
 
 ---
@@ -92,7 +95,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 ## ⚠️ Known limits and assumptions — *(v0.1)*
 
 - Damage counts only **in combat**. Fall damage outside combat is ignored. Damage from a DoT you put on yourself during combat would count (source attribution is the deferred stretch goal).
-- Content types come from the game's data. Savage/Ultimate is detected by ContentType 28 or "(Savage)"/"(Ultimate)" in the duty name, which only works on an **English** client. Alliance raids are detected as raids with more than 8 players. The "Current Location:" part of the top line shows what it detected.
+- Content types come from the game's data. Ultimate is detected by its own ContentType (28). Savage shares ContentType 5 with normal raids, so it is detected by the marker the game puts in the duty name: "(Savage)", "(episch)", "(sadique)" or "零式". These were checked against every raid in the English, German, French and Japanese game data: all Savage raids have one, no normal raid does. Alliance raids are detected as raids with more than 8 players. The "Current Location:" part of the top line shows what it detected.
 - HP drops in the same frame that your max HP changes (level sync, some buffs) are not counted.
 - The slot reorder uses up and down arrows rather than drag and drop.
 - After redress, slots that came from a Glamourer design are put back as manual Glamourer changes. Slots that were your normal game gear go back to following your game gear.

@@ -33,7 +33,7 @@ Updates arrive through the plugin installer like any other plugin.
 
 | Command | What it does |
 |---|---|
-| `/stripher` | Open the settings. |
+| `/stripher` | Open or close the settings. |
 | `/stripher redress` | Put your outfit back on. Stripher stays armed. |
 | `/stripher panic` | Put your outfit back on **and** stop Stripher until you resume. Same as the **PANIC Dress!** button. |
 | `/stripher resume` | Arm Stripher again after a panic. |
@@ -42,13 +42,13 @@ Updates arrive through the plugin installer like any other plugin.
 
 ## ⚙️ Behaviour — *(v0.1)*
 
-- **Taking damage strips you.** Each time the damage you've taken adds up to the threshold (25% of your max HP by default), one piece comes off. Healing doesn't undo it. Only damage in combat counts, and only in the content types you tick.
+- **Taking damage strips you.** Each time the damage you've taken adds up to the threshold (25% of your max HP by default), one piece comes off. Healing doesn't undo it. Only damage in combat counts, and only in the content types and roles you tick. Each content type and role (Tank, Healer, DPS) also has a multiplier, for example x3 for tanks so they don't strip three times faster than everyone else.
 - **Strip Order tab:** choose the order, and **Lock** pieces you want to keep on. Each piece is set to either:
   - **Strip:** it comes off.
   - **Replace:** it changes in stages, for example to a different item and dye, or a Penumbra mod's torn option. It can come off at the end.
 - **At the same time:** a stage can wait for another piece's stage and happen together with it. For example, the shoes' stirrups disappear when the tights come off.
 - **Templates:** save different strip orders for different outfits, and switch between them on the Strip Order tab. You can link a template to a design in your Glamourer automation, and Stripher switches to it when that design is on.
-- **Getting dressed again:** use `/stripher redress`, or turn on automatic redress after combat or when you die (General tab). Turning Stripher off or unloading it also dresses you.
+- **Getting dressed again:** use `/stripher redress`, or turn on automatic redress after combat, when you die, when you respawn or when you're revived (General tab). Turning Stripher off or unloading it also dresses you.
 - **Your saved setup is safe:** Stripher never edits your Glamourer designs or your Penumbra settings.
 
 ---

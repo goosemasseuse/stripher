@@ -1,3 +1,4 @@
+using System.Linq;
 using Dalamud.Plugin.Services;
 using Lumina.Excel.Sheets;
 
@@ -89,8 +90,20 @@ public sealed class ContentClassifier(IDataManager data, IClientState clientStat
         };
     }
 
-    // English client duty names carry "(Savage)" / "(Ultimate)". Other client languages fall back to Normal Raid.
+    /// <summary>
+    /// Savage raids have ContentType 5 like normal raids; the game marks them only in the duty name. These are the markers in every
+    /// language the global client has, checked against the ContentFinderCondition sheet of each language (xivapi/ffxiv-datamining,
+    /// csv/{en,de,fr,ja}): every Savage raid has its marker and no normal raid does. Ultimate raids have their own ContentType (28),
+    /// so they need no name check in any language.
+    /// </summary>
+    private static readonly string[] SavageMarkers =
+    [
+        "(Savage)",  // English
+        "(episch)",  // German
+        "(sadique)", // French
+        "零式",      // Japanese
+    ];
+
     private static bool IsSavage(string name)
-        => name.Contains("(Savage)", System.StringComparison.OrdinalIgnoreCase)
-         || name.Contains("(Ultimate)", System.StringComparison.OrdinalIgnoreCase);
+        => SavageMarkers.Any(m => name.Contains(m, System.StringComparison.OrdinalIgnoreCase));
 }
