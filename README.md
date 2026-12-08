@@ -4,47 +4,28 @@
 
 <p align="center">By Foxxy (goosemasseuse)</p>
 
-Stripher empties or replaces your Glamourer gear slots one at a time as **you** take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for "damaged clothing" mod stages). Sync plugins (Mare and similar) pick it up from Glamourer and Penumbra like any other appearance change.
+Stripher takes your Glamourer outfit off piece by piece as **you** take damage in combat. It works on any race or sex and only changes your Glamourer look. Sync plugins such as Mare and Lightless show it to other players.
 
-- **Requires:** XIVLauncher + Dalamud (API 15), **Glamourer**.
-- **Optional:** **Penumbra**, only for "damaged mod" stages (the two Penumbra stage types).
+- **Requires:** XIVLauncher with Dalamud, and **Glamourer**.
+- **Optional:** **Penumbra**, for "damaged clothing" mod stages.
+
+Want every detail? See the [Extended README](docs/EXTENDED-README.md).
 
 ---
 
 ## 📦 Install — *for players*
 
-1. In game, type `/xlsettings` and open the **Experimental** tab.
-2. Under **Custom Plugin Repositories**, paste this URL, click **+**, make sure its **Enabled** box is ticked, then **Save and Close**:
+1. Type `/xlsettings` and open the **Experimental** tab.
+2. Under **Custom Plugin Repositories**, paste this URL, click **+**, tick **Enabled**, then **Save and Close**:
 
    ```
    https://raw.githubusercontent.com/goosemasseuse/stripher/main/repo.json
    ```
 
 3. Type `/xlplugins`, go to **All Plugins**, search for **Stripher** and click **Install**.
-4. Type `/stripher` to open the settings. The top of the window shows whether it found Glamourer and Penumbra (green = good).
+4. Type `/stripher` to open the settings.
 
 Updates arrive through the plugin installer like any other plugin.
-
----
-
-## 🛠️ Build it yourself — *for developers*
-
-See [docs/DEVELOPING.md](docs/DEVELOPING.md) for building in Visual Studio, loading it as a dev plugin, and publishing a release.
-
----
-
-## 🧪 In-game testing
-
-**Step by step:**
-
-1. Type `/stripher`. On the **General** tab, set the threshold to something small, like **5%** of max HP, so things happen fast.
-2. On the **Content Types** tab, make sure **Overworld / field content** is ticked.
-3. Go somewhere quiet in the open world and pull a low-level mob (or a few) that will hit you. Striking dummies **do not** work: they never hit back, and Stripher only counts damage you take.
-4. Let it hit you. Each time you lose about 5% of your max HP in total, one slot is removed (Head, then Hands, then Feet, and so on). Each step also prints a chat line, which you can turn off.
-5. Type `/stripher redress`. Everything should return to how you looked at the start.
-6. Try `/stripher panic`, then hit the mob again: nothing should happen. Then `/stripher resume`.
-
-After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked and a normal threshold (25% default).
 
 ---
 
@@ -52,52 +33,39 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 | Command | What it does |
 |---|---|
-| `/stripher` | Open the settings window. |
-| `/stripher redress` | Put everything back to the outfit you had when stripping started, reset the session. Stays armed. |
-| `/stripher panic` | Redress **and** disarm. Nothing strips until resumed. Survives reloads. |
-| `/stripher resume` (or `unpanic`) | Re-arm after a panic. |
+| `/stripher` | Open the settings. |
+| `/stripher redress` | Put your outfit back on. Stripher stays armed. |
+| `/stripher panic` | Put your outfit back on **and** stop Stripher until you resume. Same as the **PANIC Dress!** button. |
+| `/stripher resume` | Arm Stripher again after a panic. |
 
 ---
 
 ## ⚙️ Behaviour — *(v0.1)*
 
-- **Damage:** every frame Stripher compares your HP to the previous frame. HP lost **while in combat** and in an enabled content type is added up. Healing is ignored. Each time the total reaches the threshold, one step happens and the rest carries over. If one huge hit crosses several thresholds, the steps are queued and applied 400 ms apart (adjustable).
-- **Threshold:** a % of max HP (sampled when the session starts) or a fixed HP number, with optional random jitter.
-- **Session start:** your first qualifying damage. At that moment Stripher snapshots your Glamourer appearance as the **baseline** that redress restores.
-- **Staying stripped:** Stripher's changes are manual Glamourer changes, so redraws and automation reapplies leave them alone. If something does put clothes you lost back on (a job or gearset change back to the same gear, a zone change with Glamourer's "revert manual changes" option, an automation edit), Stripher takes them off again. You can turn this off in Advanced. To dress on purpose, use `/stripher redress`.
-- **Mare and Lightless:** your appearance is never locked, so sync plugins read your stripped look and other players see it.
-- **Strip templates:** the **Strip Order** tab holds a list of templates on the left, like Glamourer's Designs tab. Each template is a saved strip order: slot order, locks, Strip or Replace with all its stages, "randomize order" and "hide weapon".
-  - **Template settings:** each template can also have its own damage threshold, sequencing and strip target. "Use default" is ticked for new templates, which means the General / Advanced tab setting is used. Content types and redress settings are always shared.
-  - The template in use is shown in green. Select another and click **Use this template**, or double-click it in the list. Buttons under the list create, duplicate, move and delete templates (hold **Ctrl** to delete).
-  - **Glamourer automation links:** link a template to one or more designs inside your Glamourer automation sets (pick the set, then the design; both lists can be searched). Stripher looks at your character's enabled set: a design counts as on when any of its boxes in Glamourer's Application column is ticked (the first box ticks them all) and its job or gearset condition matches. If several linked designs are on, the one highest in Glamourer's list wins, the same as in Glamourer. Stripher switches to that design's template (also when you log in) and says so in chat. A template you pick by hand stays until that changes. Automatic switching can be turned off in the Advanced tab.
-  - A switch during a fight takes effect when stripping next starts over: on a new outfit (see below) or in the next fight.
-  - Settings from 0.1.7 and older become a template called "Default".
-- **Order:** the slots in the order you set (up and down arrows). Lock a slot to leave it alone: locked slots move down into a separate "Locked" group, and a slot you unlock joins the end of the strip order. Slots already empty at the start are skipped.
-- **At the same time (linked steps):** any Replace stage, a Strip slot's strip, or a final strip can be set to happen together with another slot's stage or strip ("Happens: With Legs, stage 3"). It waits for that step and then happens in the same strip step. Example: Shoes "stirrups off" together with Legs "tights off". If the linked slot still has earlier stages waiting, they happen in that same step first, in order. If the partner slot is locked, or its stage no longer exists, the link does nothing and the step happens on its own turn (a yellow note says so); deleting the partner stage removes the link.
-- **Strip or Replace:** Strip empties the slot ("Nothing" by default, which shows your body / nude mod; "Smallclothes (NPC)" is available in Advanced). Replace runs a list of stages, **once each**, then either stays at the last stage or, with "Strip after the last stage", ends empty.
-  - **Glamourer item swap:** a different game item, with dyes. Search by name in the editor, and pick dyes from color dropdowns like Glamourer's (search by name; only the dye channels the item has are shown).
-  - **Penumbra mod on/off:** disable some Penumbra mods and enable others.
-  - **Penumbra mod option:** set one option group of one Penumbra mod (for example Pristine, then Torn, then Shredded). The mod is enabled too.
-  - The two Penumbra types use Penumbra's **temporary** settings with Stripher's key: your saved Penumbra setup is never edited, and redress removes them all at once and redraws you. The change applies to the collection your character uses, so anyone else using that same collection sees it too.
-- **Sequencing:** *Interleaved* (default) takes one step from each slot in turn, coming back to Replace slots until their stages run out. *Consecutive* finishes a slot completely before moving to the next. When every slot is done, the last step hides the weapon (if it was visible and the option is on).
-- **Outfit change mid-session:** if a slot changes that Stripher did not change (for example a gearset swap on slots that were still on), that becomes the new baseline and stripping restarts with the template in use at that moment. Sensitivity sets how many slots must change at once.
-  - If any template is linked to Glamourer automation designs, the restart first waits up to 12 seconds. Glamourer puts the new design on at once but only saves which design is on about 10 seconds later, and Stripher needs that save to pick the right template. Damage taken while waiting still counts. The settings window shows the countdown.
-- **Redress options:** manual always; optionally after N seconds out of combat; optionally when you die (which covers wipes).
-- **Safety:** unloading or disabling the plugin redresses you. If the game crashed mid-session, the next login removes Stripher's leftover Penumbra settings (and any lock left by 0.1.6 or older) and tells you in chat; Glamourer's own revert button then cleans up the look.
+- **Taking damage strips you.** Each time the damage you've taken adds up to the threshold (25% of your max HP by default), one piece comes off. Healing doesn't undo it. Only damage in combat counts, and only in the content types you tick.
+- **Strip Order tab:** choose the order, and **Lock** pieces you want to keep on. Each piece is set to either:
+  - **Strip:** it comes off.
+  - **Replace:** it changes in stages, for example to a different item and dye, or a Penumbra mod's torn option. It can come off at the end.
+- **At the same time:** a stage can wait for another piece's stage and happen together with it. For example, the shoes' stirrups disappear when the tights come off.
+- **Templates:** save different strip orders for different outfits, and switch between them on the Strip Order tab. You can link a template to a design in your Glamourer automation, and Stripher switches to it when that design is on.
+- **Getting dressed again:** use `/stripher redress`, or turn on automatic redress after combat or when you die (General tab). Turning Stripher off or unloading it also dresses you.
+- **Your saved setup is safe:** Stripher never edits your Glamourer designs or your Penumbra settings.
 
 ---
 
-## ⚠️ Known limits and assumptions — *(v0.1)*
+## 🧪 In-game testing
 
-- Damage counts only **in combat**. Fall damage outside combat is ignored. Damage from a DoT you put on yourself during combat would count (source attribution is the deferred stretch goal).
-- Content types come from the game's data. Savage/Ultimate is detected by ContentType 28 or "(Savage)"/"(Ultimate)" in the duty name, which only works on an **English** client. Alliance raids are detected as raids with more than 8 players. The "Current Location:" part of the top line shows what it detected.
-- HP drops in the same frame that your max HP changes (level sync, some buffs) are not counted.
-- The slot reorder uses up and down arrows rather than drag and drop.
-- After redress, slots that came from a Glamourer design are put back as manual Glamourer changes. Slots that were your normal game gear go back to following your game gear.
-- Glamourer has no plugin API for automation, so automation links work by reading Glamourer's own save file (`pluginConfigs\Glamourer\automation.json`), read-only. Glamourer saves that file a moment after you change a set, so a switch can take a few seconds. If a future Glamourer changes the file's format, automatic switching stops working, but choosing templates by hand still works.
-- Advanced dyes (Glamourer's per-row color editing) are not available for item swap stages yet.
-- Automation links are by set **name** plus the design, so renaming an automation set breaks its links (renaming a design is fine). Glamourer's own "Random design" and "Quick Design Bar" rows can be linked, but Stripher can't tell which design they picked.
-- Mod stages need the mod's **folder name** as Penumbra knows it. The editor gives you a list to pick from, so you don't need to type it.
+1. Type `/stripher`. On the **General** tab, set the threshold to **5%**, so things happen fast.
+2. On the **Content Types** tab, tick **Overworld / field content**.
+3. Pull a low-level mob in the open world and let it hit you. Striking dummies don't work, because they never hit back.
+4. Every 5% of your HP lost takes one piece off, and chat says so.
+5. Type `/stripher redress` to get dressed again.
+
+---
+
+## 🛠️ Build it yourself — *for developers*
+
+See [docs/DEVELOPING.md](docs/DEVELOPING.md) for building in Visual Studio, testing as a dev plugin and publishing a release. The [Extended README](docs/EXTENDED-README.md) has the full behaviour and known limits.
 
 ---
 
@@ -105,18 +73,17 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 
 Open an issue at https://github.com/goosemasseuse/stripher/issues and include:
 
-- **The log:** type `/xllog`, filter for `Stripher`, and copy the lines (or screenshot them).
-- **Versions:** in `/xlplugins`, the version numbers of Glamourer and Penumbra. The top of the Stripher window shows their API versions too.
-- **What you expected versus what happened**, and where (duty name).
-- If a mod stage misbehaves: the mod's name and a screenshot of its option groups in Penumbra.
+- **The log:** type `/xllog`, filter for `Stripher`, and copy or screenshot the lines.
+- **Versions** of Stripher, Glamourer and Penumbra, from `/xlplugins`.
+- **What happened, what you expected, and where** (the duty name).
 
 ---
 
 ## 🔧 Troubleshooting
 
-- **"Glamourer not found" in red:** make sure Glamourer is installed and enabled in `/xlplugins`.
-- **Build says it cannot find Dalamud:** run the game with Dalamud once first. If XIVLauncher is installed in a non-default place, set an environment variable `DALAMUD_HOME` to the folder that contains `Dalamud.dll`.
-- **Nothing happens when hit:** check the top line says **Status: Armed!**, the content type shown is ticked, and that you are actually in combat (the mob must have aggro).
+- **"Glamourer not found" in red:** install and enable Glamourer in `/xlplugins`.
+- **Nothing happens when hit:** check that the top line says **Status: Armed!**, that the current location's content type is ticked, and that you are really in combat (the mob must be attacking you).
+- **Stuck half-dressed:** type `/stripher redress`. If that doesn't work, use Glamourer's revert button.
 
 ---
 
