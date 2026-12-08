@@ -248,18 +248,19 @@ public sealed class StripController : IDisposable
         {
             s.Accumulator -= s.Threshold;
             s.PendingSteps++;
-            s.Threshold = NextThreshold(s.BaseThreshold);
+            s.Threshold = NextThreshold(s.BaseThreshold, s.Template);
         }
     }
 
-    private double NextThreshold(double baseThreshold)
+    private double NextThreshold(double baseThreshold, StripTemplate template)
     {
-        if (!_config.JitterEnabled)
+        var settings = _config.ThresholdFor(template);
+        if (!settings.Jitter)
             return Math.Max(1, baseThreshold);
 
-        var t = _config.ThresholdMode == ThresholdMode.PercentOfMaxHp
-            ? baseThreshold * (1 + (_random.NextDouble() * 2 - 1) * _config.JitterPercent / 100.0)
-            : baseThreshold + (_random.NextDouble() * 2 - 1) * _config.JitterStaticHp;
+        var t = settings.Mode == ThresholdMode.PercentOfMaxHp
+            ? baseThreshold * (1 + (_random.NextDouble() * 2 - 1) * settings.JitterPercent / 100.0)
+            : baseThreshold + (_random.NextDouble() * 2 - 1) * settings.JitterStaticHp;
         return Math.Max(1, t);
     }
 
@@ -292,9 +293,10 @@ public sealed class StripController : IDisposable
     private void StartSessionWithBaseline(AppearanceSnapshot baseline, uint maxHp, StripTemplate? template = null)
     {
         template ??= _config.ActiveTemplate;
-        var baseThreshold = _config.ThresholdMode == ThresholdMode.PercentOfMaxHp
-            ? maxHp * _config.ThresholdPercent / 100.0
-            : _config.ThresholdStaticHp;
+        var settings = _config.ThresholdFor(template);
+        var baseThreshold = settings.Mode == ThresholdMode.PercentOfMaxHp
+            ? maxHp * settings.Percent / 100.0
+            : settings.StaticHp;
 
         _session = new Session
         {
@@ -305,7 +307,7 @@ public sealed class StripController : IDisposable
             Slots         = BuildSlotQueues(baseline, template),
             WeaponDone    = !template.HideWeaponAtEnd || !baseline.WeaponVisible,
         };
-        _session.Threshold = NextThreshold(_session.BaseThreshold);
+        _session.Threshold = NextThreshold(_session.BaseThreshold, template);
         _log.Information($"Session started in {_content.Current} with template '{template.Name}'; threshold {_session.Threshold:F0} HP.");
     }
 
@@ -342,12 +344,28 @@ public sealed class StripController : IDisposable
 
     // ---------------------------------------------------------------- sequencing
 
+    /// <summary> The link a queued action waits for, if that link can be used right now (see StripTemplate.LinkActive). </summary>
+    private static StageLink? ActiveLink(Session s, SlotRuntime r, SlotAction a)
+    {
+        var link = StripTemplate.LinkOf(r.Config, a.Step);
+        return s.Template.LinkActive(link) ? link : null;
+    }
+
+    /// <summary>
+    /// A slot whose next action waits for another slot's step is skipped until that step happens. If the partner's step is not in
+    /// this session at all (for example its slot was already empty when the fight started), there is nothing to wait for.
+    /// </summary>
+    private static bool Waiting(Session s, SlotRuntime r)
+        => r.Queue.Count > 0
+         && ActiveLink(s, r, r.Queue.Peek()) is { } link
+         && s.Slots.Any(p => p != r && p.Config.Slot == link.Slot && p.Queue.Any(a => a.Step == link.Step));
+
     private (SlotRuntime? Slot, SlotAction Action, bool Weapon) NextAction(Session s)
     {
-        if (_config.Sequencing == SequencingMode.Consecutive)
+        if (_config.SequencingFor(s.Template) == SequencingMode.Consecutive)
         {
             // Drain each slot in order (all its stages, then its final strip) before moving to the next slot.
-            var current = s.Slots.FirstOrDefault(r => r.Queue.Count > 0);
+            var current = s.Slots.FirstOrDefault(r => r.Queue.Count > 0 && !Waiting(s, r));
             if (current != null)
                 return (current, current.Queue.Dequeue(), false);
         }
@@ -358,12 +376,20 @@ public sealed class StripController : IDisposable
             {
                 var idx = (s.RoundRobin + i) % s.Slots.Count;
                 var r   = s.Slots[idx];
-                if (r.Queue.Count == 0)
+                if (r.Queue.Count == 0 || Waiting(s, r))
                     continue;
 
                 s.RoundRobin = idx + 1;
                 return (r, r.Queue.Dequeue(), false);
             }
+        }
+
+        // Only waiting slots are left (their partner can't come any more, for example because of a loop of links): rather than get
+        // stuck, the first one goes on its own.
+        if (s.Slots.FirstOrDefault(r => r.Queue.Count > 0) is { } stuck)
+        {
+            _log.Warning($"{stuck.Config.Slot.DisplayName()} was waiting for a linked step that can't happen; it goes on its own.");
+            return (stuck, stuck.Queue.Dequeue(), false);
         }
 
         // Every slot is done: the terminal weapon hide fires once.
@@ -374,6 +400,40 @@ public sealed class StripController : IDisposable
         }
 
         return (null, SlotAction.None, false);
+    }
+
+    /// <summary>
+    /// Runs one slot action, then everything linked to it in the same step. A linked slot first catches up: any of its earlier
+    /// actions that have not happened yet run before the linked one, in order.
+    /// </summary>
+    private static void RunWithLinked(Session s, SlotRuntime slot, SlotAction action, Action<SlotRuntime, SlotAction> run, int depth = 0)
+    {
+        run(slot, action);
+        if (depth > 20)
+            return;
+
+        foreach (var other in s.Slots)
+        {
+            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config.Slot, action.Step)))
+                continue;
+
+            while (other.Queue.Count > 0)
+            {
+                var next   = other.Queue.Dequeue();
+                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config.Slot, action.Step);
+                RunWithLinked(s, other, next, run, depth + 1);
+                if (linked)
+                    break;
+            }
+        }
+    }
+
+    private void RunAction(int objectIndex, Session s, SlotRuntime slot, SlotAction action)
+    {
+        if (action.IsStrip)
+            StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
+        else
+            ApplyStage(objectIndex, slot.Config, action.StageIndex, s);
     }
 
     private void DoStep(int objectIndex)
@@ -396,10 +456,8 @@ public sealed class StripController : IDisposable
         {
             if (weapon)
                 HideWeapon(objectIndex);
-            else if (action.IsStrip)
-                StripSlot(objectIndex, slot!.Config.Slot);
             else
-                ApplyStage(objectIndex, slot!.Config, action.StageIndex, s);
+                RunWithLinked(s, slot!, action, (r, a) => RunAction(objectIndex, s, r, a));
 
             s.StepsTaken++;
             RefreshExpected(objectIndex, s);
@@ -418,9 +476,9 @@ public sealed class StripController : IDisposable
     // IpcManual (they survive redraws and automation reapply), and CheckAppearance puts strips back if something else undoes them.
     private const ulong WriteFlags = GlamourerIpc.FlagOnce;
 
-    private void StripSlot(int objectIndex, ManagedSlot slot)
+    private void StripSlot(int objectIndex, ManagedSlot slot, StripTarget target)
     {
-        var itemId = _config.StripTarget == StripTarget.SmallclothesNpc ? SmallclothesId(slot) : 0ul;
+        var itemId = target == StripTarget.SmallclothesNpc ? SmallclothesId(slot) : 0ul;
         var ec     = _glamourer.SetItem(objectIndex, (byte)slot, itemId, 0, 0, GlamourerKey, WriteFlags);
         if (ec == GlamourerEc.ItemInvalid && itemId != 0)
             ec = _glamourer.SetItem(objectIndex, (byte)slot, 0, 0, 0, GlamourerKey, WriteFlags);
@@ -825,5 +883,9 @@ public sealed class StripController : IDisposable
 
         public bool IsStrip
             => Kind == 1;
+
+        /// <summary> The step number links use: the stage number, or StageLink.StripStep for the strip. </summary>
+        public int Step
+            => IsStrip ? StageLink.StripStep : StageIndex;
     }
 }

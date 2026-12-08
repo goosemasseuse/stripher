@@ -43,7 +43,11 @@ public sealed class Plugin : IDalamudPlugin
         Content    = new ContentClassifier(DataManager, ClientState);
         Controller = new StripController(Configuration, Glamourer, Penumbra, Content, Framework, ObjectTable, Condition, ClientState, ChatGui, Log);
 
-        Automation = new GlamourerAutomationWatcher(Configuration, PluginInterface, Framework, ObjectTable, ChatGui, Log, () => Controller.SessionActive);
+        Automation = new GlamourerAutomationWatcher(Configuration, PluginInterface, Framework, ObjectTable, ChatGui, DataManager, Log,
+            () => Controller.SessionActive)
+        {
+            DesignListSource = () => Glamourer.IsAvailable ? Glamourer.GetDesignList() : null,
+        };
 
         ConfigWindow = new ConfigWindow(this, DataManager);
         WindowSystem.AddWindow(ConfigWindow);

@@ -40,10 +40,20 @@ public sealed class ConfigWindow : Window, IDisposable
     private List<StainEntry>? _stains;
     private string _stainFilter = string.Empty;
 
+    // Search text of the Penumbra mod dropdown that is open (only one dropdown can be open at a time).
+    private string _modFilter = string.Empty;
+
+    // Automation link picker: the chosen set and both dropdowns' search text.
+    private string _linkSet          = string.Empty;
+    private string _linkSetFilter    = string.Empty;
+    private string _linkDesignFilter = string.Empty;
+
     private readonly record struct StainEntry(byte Id, string Name, uint Color, bool DarkText);
 
     public ConfigWindow(Plugin plugin, IDataManager data)
-        : base("Stripher###StripherConfig")
+        // The version comes from <Version> in Stripher.csproj (the same number the plugin installer shows), so it updates by itself.
+        // "###StripherConfig" keeps the window's id fixed, so its size and position are remembered across versions.
+        : base($"Stripher v{typeof(ConfigWindow).Assembly.GetName().Version?.ToString(3)}###StripherConfig")
     {
         _plugin = plugin;
         _config = plugin.Configuration;
@@ -162,57 +172,19 @@ public sealed class ConfigWindow : Window, IDisposable
 
         ImGui.Spacing();
         ImGui.TextUnformatted("Damage needed per strip step");
-        changed |= EnumCombo("Threshold mode", _config.ThresholdMode, v => _config.ThresholdMode = v,
-            v => v == ThresholdMode.PercentOfMaxHp ? "% of max HP" : "Static HP");
-        if (_config.ThresholdMode == ThresholdMode.PercentOfMaxHp)
+        var threshold = _config.ThresholdFor(new StripTemplate());
+        if (DrawThresholdEditor(ref threshold))
         {
-            var pct = _config.ThresholdPercent;
-            if (ImGui.SliderFloat("% of max HP", ref pct, 1f, 200f, "%.0f%%"))
-            {
-                _config.ThresholdPercent = pct;
-                changed                  = true;
-            }
-
-            Help("Max HP is sampled when the session starts and kept fixed for that session.");
-        }
-        else
-        {
-            var hp = _config.ThresholdStaticHp;
-            if (ImGui.InputInt("HP", ref hp, 1000, 10000))
-            {
-                _config.ThresholdStaticHp = Math.Max(1, hp);
-                changed                   = true;
-            }
+            _config.ThresholdMode     = threshold.Mode;
+            _config.ThresholdPercent  = threshold.Percent;
+            _config.ThresholdStaticHp = threshold.StaticHp;
+            _config.JitterEnabled     = threshold.Jitter;
+            _config.JitterPercent     = threshold.JitterPercent;
+            _config.JitterStaticHp    = threshold.JitterStaticHp;
+            changed                   = true;
         }
 
-        var jitter = _config.JitterEnabled;
-        if (ImGui.Checkbox("Randomize each threshold (jitter)", ref jitter))
-        {
-            _config.JitterEnabled = jitter;
-            changed               = true;
-        }
-
-        if (_config.JitterEnabled)
-        {
-            if (_config.ThresholdMode == ThresholdMode.PercentOfMaxHp)
-            {
-                var j = _config.JitterPercent;
-                if (ImGui.SliderFloat("Jitter band (+/- %)", ref j, 0f, 50f, "%.0f%%"))
-                {
-                    _config.JitterPercent = j;
-                    changed               = true;
-                }
-            }
-            else
-            {
-                var j = _config.JitterStaticHp;
-                if (ImGui.InputInt("Jitter band (+/- HP)", ref j, 100, 1000))
-                {
-                    _config.JitterStaticHp = Math.Max(0, j);
-                    changed                = true;
-                }
-            }
-        }
+        ImGui.TextDisabled("Strip templates use these unless they have their own (Strip Order tab > Template settings).");
 
         ImGui.Spacing();
         ImGui.TextUnformatted("When gear comes back");
@@ -306,7 +278,9 @@ public sealed class ConfigWindow : Window, IDisposable
                 {
                     if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
                         changed |= Activate(t);
-                    var links = t.LinkedAutomations.Count == 0 ? string.Empty : $"\nLinked to: {string.Join(", ", t.LinkedAutomations)}";
+                    var links = t.AutomationLinks.Count == 0
+                        ? string.Empty
+                        : "\nLinked to: " + string.Join(", ", t.AutomationLinks.Select(LinkLabel));
                     ImGui.SetTooltip((active ? "In use." : "Not in use. Double-click to use it.") + links);
                 }
             }
@@ -411,8 +385,12 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextDisabled("Not in use.");
         }
 
-        if (ImGui.CollapsingHeader($"Glamourer automation links ({t.LinkedAutomations.Count})###links"))
+        if (ImGui.CollapsingHeader($"Glamourer automation links ({t.AutomationLinks.Count})###links"))
             changed |= DrawAutomationLinks(t);
+
+        var custom = (t.UseDefaultThreshold ? 0 : 1) + (t.UseDefaultSequencing ? 0 : 1) + (t.UseDefaultStripTarget ? 0 : 1);
+        if (ImGui.CollapsingHeader($"Template settings ({(custom == 0 ? "all default" : $"{custom} own")})###settings"))
+            changed |= DrawTemplateSettings(t);
 
         ImGui.Separator();
 
@@ -434,9 +412,8 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (ImGui.Button("Reset to default order"))
         {
-            t.Slots = ManagedSlotExtensions.DefaultOrder
-                .Select(s => t.Slots.First(c => c.Slot == s))
-                .ToList();
+            t.Slots = ManagedSlotExtensions.DefaultOrder.Select(t.Get).ToList();
+            t.SortLockedLast();
             changed = true;
         }
 
@@ -451,53 +428,156 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextDisabled("Order #. Slot");
         ImGui.SameLine(lockX);
         ImGui.TextDisabled("Lock");
-        Help("A locked slot is never taken off or changed. Example: lock Neck and Wrists to keep your jewelry on while everything else comes off.");
+        Help("A locked slot is never taken off or changed, and moves down to the Locked group. Example: lock Neck and Wrists to keep "
+          + "your jewelry on while everything else comes off.");
 
+        // Unlocked slots first, in strip order; locked slots below them (StripTemplate keeps the list sorted that way).
+        var unlocked = t.Slots.Count(x => !x.Locked);
+        var relock   = false;
         for (var i = 0; i < t.Slots.Count; ++i)
         {
             var slot = t.Slots[i];
+            if (i == unlocked)
+            {
+                ImGui.Spacing();
+                ImGui.TextDisabled("Locked (never taken off or changed)");
+            }
+
             ImGui.PushID(i);
-
-            if (ImGui.ArrowButton("##up", ImGuiDir.Up) && i > 0)
+            if (!slot.Locked)
             {
-                (t.Slots[i - 1], t.Slots[i]) = (t.Slots[i], t.Slots[i - 1]);
-                changed = true;
+                if (ImGui.ArrowButton("##up", ImGuiDir.Up) && i > 0)
+                {
+                    (t.Slots[i - 1], t.Slots[i]) = (t.Slots[i], t.Slots[i - 1]);
+                    changed = true;
+                }
+
+                ImGui.SameLine();
+                if (ImGui.ArrowButton("##down", ImGuiDir.Down) && i < unlocked - 1)
+                {
+                    (t.Slots[i + 1], t.Slots[i]) = (t.Slots[i], t.Slots[i + 1]);
+                    changed = true;
+                }
+
+                ImGui.SameLine();
+                ImGui.TextUnformatted($"{i + 1,2}. {slot.Slot.DisplayName()}");
+            }
+            else
+            {
+                ImGui.SetCursorPosX(slotTextX);
+                ImGui.TextDisabled($"    {slot.Slot.DisplayName()}");
             }
 
-            ImGui.SameLine();
-            if (ImGui.ArrowButton("##down", ImGuiDir.Down) && i < t.Slots.Count - 1)
-            {
-                (t.Slots[i + 1], t.Slots[i]) = (t.Slots[i], t.Slots[i + 1]);
-                changed = true;
-            }
-
-            ImGui.SameLine();
-            ImGui.TextUnformatted($"{i + 1,2}. {slot.Slot.DisplayName()}");
             ImGui.SameLine(lockX);
             var locked = slot.Locked;
             if (ImGui.Checkbox("Lock", ref locked))
             {
                 slot.Locked = locked;
                 changed     = true;
+                relock      = true;
             }
 
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip($"Locked: your {slot.Slot.DisplayName()} is never taken off or changed.");
+                ImGui.SetTooltip(slot.Locked
+                    ? $"Locked: your {slot.Slot.DisplayName()} is never taken off or changed. Untick to add it to the end of the strip order."
+                    : $"Lock your {slot.Slot.DisplayName()} so it is never taken off or changed.");
 
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(110);
-            changed |= EnumCombo("##mode", slot.Mode, v => slot.Mode = v, v => v.ToString());
-
-            if (slot.Mode == StripMode.Replace && !slot.Locked)
+            if (!slot.Locked)
             {
-                ImGui.Indent(40);
-                changed |= DrawReplaceEditor(slot);
-                ImGui.Unindent(40);
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(110);
+                changed |= EnumCombo("##mode", slot.Mode, v => slot.Mode = v, v => v.ToString());
+
+                if (slot.Mode == StripMode.Strip)
+                {
+                    ImGui.SameLine();
+                    changed |= DrawLinkCombo(t, slot, StageLink.StripStep, 230 * ImGuiHelpers.GlobalScale);
+                }
+                else
+                {
+                    ImGui.Indent(40);
+                    changed |= DrawReplaceEditor(t, slot);
+                    ImGui.Unindent(40);
+                }
             }
 
             ImGui.PopID();
         }
 
+        // Re-sort after drawing, so the list does not change under the loop.
+        if (relock)
+            t.SortLockedLast();
+
+        return changed;
+    }
+
+    private bool DrawTemplateSettings(StripTemplate t)
+    {
+        var changed = false;
+        ImGui.TextWrapped("Ticked \"Use default\" means this template uses the setting from the General or Advanced tab.");
+
+        var defThreshold = t.UseDefaultThreshold;
+        if (ImGui.Checkbox("Use default damage threshold (General tab)", ref defThreshold))
+        {
+            // Start the template's own values from the current defaults.
+            if (!defThreshold)
+            {
+                var d = _config.ThresholdFor(new StripTemplate());
+                (t.ThresholdMode, t.ThresholdPercent, t.ThresholdStaticHp) = (d.Mode, d.Percent, d.StaticHp);
+                (t.JitterEnabled, t.JitterPercent, t.JitterStaticHp)       = (d.Jitter, d.JitterPercent, d.JitterStaticHp);
+            }
+
+            t.UseDefaultThreshold = defThreshold;
+            changed               = true;
+        }
+
+        if (!t.UseDefaultThreshold)
+        {
+            ImGui.Indent();
+            var v = _config.ThresholdFor(t);
+            if (DrawThresholdEditor(ref v))
+            {
+                (t.ThresholdMode, t.ThresholdPercent, t.ThresholdStaticHp) = (v.Mode, v.Percent, v.StaticHp);
+                (t.JitterEnabled, t.JitterPercent, t.JitterStaticHp)       = (v.Jitter, v.JitterPercent, v.JitterStaticHp);
+                changed                                                    = true;
+            }
+
+            ImGui.Unindent();
+        }
+
+        var defSeq = t.UseDefaultSequencing;
+        if (ImGui.Checkbox("Use default sequencing (Advanced tab)", ref defSeq))
+        {
+            if (!defSeq)
+                t.Sequencing = _config.Sequencing;
+            t.UseDefaultSequencing = defSeq;
+            changed                = true;
+        }
+
+        if (!t.UseDefaultSequencing)
+        {
+            ImGui.Indent();
+            changed |= EnumCombo("Sequencing", t.Sequencing, v => t.Sequencing = v, SequencingName);
+            ImGui.Unindent();
+        }
+
+        var defTarget = t.UseDefaultStripTarget;
+        if (ImGui.Checkbox("Use default strip target (Advanced tab)", ref defTarget))
+        {
+            if (!defTarget)
+                t.StripTarget = _config.StripTarget;
+            t.UseDefaultStripTarget = defTarget;
+            changed                 = true;
+        }
+
+        if (!t.UseDefaultStripTarget)
+        {
+            ImGui.Indent();
+            changed |= EnumCombo("Strip target", t.StripTarget, v => t.StripTarget = v, StripTargetName);
+            ImGui.Unindent();
+        }
+
+        ImGui.Spacing();
         return changed;
     }
 
@@ -506,19 +586,12 @@ public sealed class ConfigWindow : Window, IDisposable
         var changed = false;
         var watcher = _plugin.Automation;
 
-        ImGui.TextWrapped("Use this template automatically whenever one of these Glamourer automation sets becomes the enabled set "
-          + "for your character. Picking a template by hand still works; it stays until your enabled set changes again.");
+        ImGui.TextWrapped("Use this template automatically when one of these designs is on in your character's enabled Glamourer "
+          + "automation set (its first box ticked). If several linked designs are on, the one highest in Glamourer's list wins, "
+          + "as it does in Glamourer. Picking a template by hand still works until that changes.");
 
-        var follow = _config.FollowGlamourerAutomation;
-        if (ImGui.Checkbox("Switch templates when my Glamourer automation changes", ref follow))
-        {
-            _config.FollowGlamourerAutomation = follow;
-            changed                           = true;
-            if (follow)
-                watcher.Reevaluate();
-        }
-
-        Help("Applies to all templates. Turn it off to only ever pick templates by hand.");
+        if (!_config.FollowGlamourerAutomation)
+            ImGui.TextColored(Yellow, "Automatic switching is off (Advanced tab), so these links do nothing right now.");
 
         if (!watcher.FileReadable)
         {
@@ -526,26 +599,31 @@ public sealed class ConfigWindow : Window, IDisposable
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip($"Looked for {watcher.FilePath}");
         }
+        else if (watcher.EnabledSetName == null)
+        {
+            ImGui.TextUnformatted("Your character has no enabled automation set right now.");
+        }
         else
         {
-            ImGui.TextUnformatted($"Enabled for you right now: {watcher.EnabledSetName ?? "none"}");
+            var top = watcher.EnabledDesigns.Count > 0 ? watcher.DesignName(watcher.EnabledDesigns[0]) : "none";
+            ImGui.TextUnformatted($"Right now: set \"{watcher.EnabledSetName}\", top design on: {top}");
         }
 
-        for (var i = 0; i < t.LinkedAutomations.Count; ++i)
+        for (var i = 0; i < t.AutomationLinks.Count; ++i)
         {
             ImGui.PushID($"link{i}");
             if (ImGui.SmallButton("x"))
             {
-                t.LinkedAutomations.RemoveAt(i);
+                t.AutomationLinks.RemoveAt(i);
                 changed = true;
                 ImGui.PopID();
                 break;
             }
 
             ImGui.SameLine();
-            var linked = t.LinkedAutomations[i];
-            ImGui.TextUnformatted(linked);
-            if (watcher.FileReadable && !watcher.SetNames.Contains(linked))
+            var link = t.AutomationLinks[i];
+            ImGui.TextUnformatted(LinkLabel(link));
+            if (watcher.FileReadable && !watcher.DesignsIn(link.Set).Contains(link.Design))
             {
                 ImGui.SameLine();
                 ImGui.TextColored(Yellow, "(not found in Glamourer)");
@@ -554,28 +632,144 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.PopID();
         }
 
-        var available = watcher.SetNames.Where(n => !t.LinkedAutomations.Contains(n)).ToList();
+        // Pick a set, then one of its designs.
+        ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+        if (SearchCombo("##linkSet", _linkSet.Length == 0 ? "Automation set..." : _linkSet,
+                watcher.SetNames.Select(n => (n, n)), ref _linkSetFilter, out var pickedSet))
+            _linkSet = pickedSet;
+
+        ImGui.SameLine();
+        var designs = _linkSet.Length == 0
+            ? []
+            : watcher.DesignsIn(_linkSet).Where(d => !t.AutomationLinks.Any(l => l.Is(_linkSet, d))).ToList();
         ImGui.SetNextItemWidth(250 * ImGuiHelpers.GlobalScale);
-        ImGui.BeginDisabled(available.Count == 0);
-        if (ImGui.BeginCombo("##addLink", available.Count == 0 ? "No more automation sets" : "Link an automation set...", ImGuiComboFlags.HeightLarge))
+        ImGui.BeginDisabled(designs.Count == 0);
+        var designItems = designs.Select(d =>
         {
-            foreach (var set in available)
+            var other = _config.Templates.FirstOrDefault(o => o != t && o.AutomationLinks.Any(l => l.Is(_linkSet, d)));
+            var name  = watcher.DesignName(d);
+            return (d, other == null ? name : $"{name}  (also linked to {other.Name})");
+        });
+        if (SearchCombo("##linkDesign", _linkSet.Length == 0 ? "Pick a set first" : designs.Count == 0 ? "No more designs" : "Link a design...",
+                designItems, ref _linkDesignFilter, out var pickedDesign))
+        {
+            t.AutomationLinks.Add(new AutomationLink { Set = _linkSet, Design = pickedDesign });
+            changed = true;
+            watcher.Reevaluate();
+        }
+
+        ImGui.EndDisabled();
+        ImGui.Spacing();
+        return changed;
+    }
+
+    private string LinkLabel(AutomationLink link)
+        => $"{link.Set} > {_plugin.Automation.DesignName(link.Design)}";
+
+    /// <summary> A dropdown with a search box at the top, like Glamourer's and Penumbra's. Items are (key, label). </summary>
+    private static bool SearchCombo(string label, string preview, IEnumerable<(string Key, string Label)> items, ref string filter,
+        out string picked)
+    {
+        picked = string.Empty;
+        if (!ImGui.BeginCombo(label, preview, ImGuiComboFlags.HeightLarge))
+            return false;
+
+        if (ImGui.IsWindowAppearing())
+        {
+            filter = string.Empty;
+            ImGui.SetKeyboardFocusHere();
+        }
+
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##search", "Search...", ref filter, 128);
+
+        var changed = false;
+        foreach (var (key, text) in items)
+        {
+            if (filter.Length > 0 && !text.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (ImGui.Selectable($"{text}##{key}"))
             {
-                var other = _config.Templates.FirstOrDefault(o => o != t && o.LinkedAutomations.Contains(set));
-                if (ImGui.Selectable(other == null ? set : $"{set}  (also linked to {other.Name})"))
+                picked  = key;
+                changed = true;
+            }
+        }
+
+        ImGui.EndCombo();
+        return changed;
+    }
+
+    // ------------------------------------------------------------------ linked steps
+
+    private static string StepName(SlotConfig slot, int step)
+        => step == StageLink.StripStep
+            ? $"{slot.Slot.DisplayName()}, {(slot.Mode == StripMode.Strip ? "strip" : "final strip")}"
+            : $"{slot.Slot.DisplayName()}, stage {step + 1}";
+
+    /// <summary>
+    /// "Happens: on its own turn / together with [another slot's step]" for one step of a slot. A linked step waits for its partner
+    /// and then happens in the same strip step.
+    /// </summary>
+    private bool DrawLinkCombo(StripTemplate t, SlotConfig slot, int step, float width)
+    {
+        var link    = StripTemplate.LinkOf(slot, step);
+        var partner = link == null ? null : t.Slots.FirstOrDefault(x => x.Slot == link.Slot);
+        var preview = link == null || partner == null ? "On its own turn" : $"With {StepName(partner, link.Step)}";
+
+        var changed = false;
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo($"##link{step}", preview, ImGuiComboFlags.HeightLarge))
+        {
+            if (ImGui.Selectable("On its own turn", link == null))
+            {
+                SetLink(slot, step, null);
+                changed = true;
+            }
+
+            foreach (var other in t.Slots.Where(x => x != slot && !x.Locked))
+            {
+                var steps = Enumerable.Range(0, other.Mode == StripMode.Replace ? other.Stages.Count : 0).ToList();
+                if (other.HasStep(StageLink.StripStep))
+                    steps.Add(StageLink.StripStep);
+
+                foreach (var otherStep in steps)
                 {
-                    t.LinkedAutomations.Add(set);
-                    changed = true;
-                    watcher.Reevaluate();
+                    var target = new StageLink { Slot = other.Slot, Step = otherStep };
+                    if (t.WouldLoop(slot.Slot, step, target))
+                        continue;
+
+                    var desc = otherStep >= 0 ? $"  ({other.Stages[otherStep].Describe()})" : string.Empty;
+                    if (ImGui.Selectable($"With {StepName(other, otherStep)}{desc}##{other.Slot}{otherStep}", link != null && link.Is(other.Slot, otherStep)))
+                    {
+                        SetLink(slot, step, target);
+                        changed = true;
+                    }
                 }
             }
 
             ImGui.EndCombo();
         }
 
-        ImGui.EndDisabled();
-        ImGui.Spacing();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Make this wait for another slot's step and happen at the same time, in the same strip step.\n"
+              + "Example: Shoes \"stirrups off\" together with Legs \"tights off\".");
+
+        if (link != null && !t.LinkActive(link))
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(Yellow, "(partner locked or gone: happens on its own turn)");
+        }
+
         return changed;
+    }
+
+    private static void SetLink(SlotConfig slot, int step, StageLink? link)
+    {
+        if (step == StageLink.StripStep)
+            slot.StripLink = link;
+        else
+            slot.Stages[step].Link = link;
     }
 
     private bool Activate(StripTemplate t)
@@ -595,7 +789,7 @@ public sealed class ConfigWindow : Window, IDisposable
         return name;
     }
 
-    private bool DrawReplaceEditor(SlotConfig slot)
+    private bool DrawReplaceEditor(StripTemplate t, SlotConfig slot)
     {
         var changed = false;
         if (!ImGui.TreeNode($"Replace stages ({slot.Stages.Count})###stages"))
@@ -609,6 +803,11 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         Help("Each stage runs once. Without this the slot stays at its last stage; with it the slot ends empty.");
+        if (slot.FinalStrip)
+        {
+            ImGui.SameLine();
+            changed |= DrawLinkCombo(t, slot, StageLink.StripStep, 230 * ImGuiHelpers.GlobalScale);
+        }
 
         for (var s = 0; s < slot.Stages.Count; ++s)
         {
@@ -629,10 +828,15 @@ public sealed class ConfigWindow : Window, IDisposable
             if (ImGui.SmallButton("Remove"))
             {
                 slot.Stages.RemoveAt(s);
+                t.OnStageRemoved(slot.Slot, s);
                 ImGui.PopID();
                 changed = true;
                 break;
             }
+
+            ImGui.TextUnformatted("Happens:");
+            ImGui.SameLine();
+            changed |= DrawLinkCombo(t, slot, s, 260 * ImGuiHelpers.GlobalScale);
 
             changed |= stage.Type switch
             {
@@ -862,8 +1066,22 @@ public sealed class ConfigWindow : Window, IDisposable
         var changed = false;
         if (ImGui.BeginCombo(label, preview, ImGuiComboFlags.HeightLarge))
         {
+            if (ImGui.IsWindowAppearing())
+            {
+                _modFilter = string.Empty;
+                ImGui.SetKeyboardFocusHere();
+            }
+
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputTextWithHint("##modSearch", "Search mods...", ref _modFilter, 128);
+
             foreach (var (dir, name) in _modList.OrderBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase))
             {
+                if (_modFilter.Length > 0
+                 && !name.Contains(_modFilter, StringComparison.OrdinalIgnoreCase)
+                 && !dir.Contains(_modFilter, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 if (ImGui.Selectable($"{name}##{dir}", dir == modDirectory))
                 {
                     modDirectory = dir;
@@ -915,13 +1133,9 @@ public sealed class ConfigWindow : Window, IDisposable
     private void DrawAdvanced()
     {
         var changed = false;
-        changed |= EnumCombo("Sequencing", _config.Sequencing, v => _config.Sequencing = v, v => v == SequencingMode.Interleaved
-            ? "Interleaved (round-robin over slots)"
-            : "Consecutive (finish a slot before the next)");
-
-        changed |= EnumCombo("Strip target", _config.StripTarget, v => _config.StripTarget = v, v => v == StripTarget.Nothing
-            ? "Nothing (shows your body / nude mod)"
-            : "Smallclothes (NPC)");
+        changed |= EnumCombo("Sequencing", _config.Sequencing, v => _config.Sequencing = v, SequencingName);
+        changed |= EnumCombo("Strip target", _config.StripTarget, v => _config.StripTarget = v, StripTargetName);
+        ImGui.TextDisabled("Strip templates use these two unless they have their own (Strip Order tab > Template settings).");
 
         var keep = _config.KeepStripped;
         if (ImGui.Checkbox("Keep me stripped if something re-dresses me", ref keep))
@@ -932,6 +1146,17 @@ public sealed class ConfigWindow : Window, IDisposable
 
         Help("If a Glamourer automation, a job or gearset change, or a zone change puts clothes you lost back on, Stripher takes "
           + "them off again. Redraws do not re-dress you anyway. To get dressed on purpose, use /stripher redress.");
+
+        var follow = _config.FollowGlamourerAutomation;
+        if (ImGui.Checkbox("Switch strip templates when my Glamourer automation changes", ref follow))
+        {
+            _config.FollowGlamourerAutomation = follow;
+            changed                           = true;
+            if (follow)
+                _plugin.Automation.Reevaluate();
+        }
+
+        Help("Uses the Glamourer automation links set on each template (Strip Order tab). Turn it off to only ever pick templates by hand.");
 
         var detect = _config.OutfitChangeDetection;
         if (ImGui.Checkbox("Detect outfit changes mid-session (re-baseline)", ref detect))
@@ -966,6 +1191,76 @@ public sealed class ConfigWindow : Window, IDisposable
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /// <summary> The threshold fields, shared by the General tab and each template's own settings. </summary>
+    private static bool DrawThresholdEditor(ref ThresholdSettings v)
+    {
+        var changed = false;
+        var mode    = v.Mode;
+        if (EnumCombo("Threshold mode", mode, m => mode = m, m => m == ThresholdMode.PercentOfMaxHp ? "% of max HP" : "Static HP"))
+        {
+            v       = v with { Mode = mode };
+            changed = true;
+        }
+
+        if (v.Mode == ThresholdMode.PercentOfMaxHp)
+        {
+            var pct = v.Percent;
+            if (ImGui.SliderFloat("% of max HP", ref pct, 1f, 200f, "%.0f%%"))
+            {
+                v       = v with { Percent = pct };
+                changed = true;
+            }
+
+            Help("Max HP is sampled when the session starts and kept fixed for that session.");
+        }
+        else
+        {
+            var hp = v.StaticHp;
+            if (ImGui.InputInt("HP", ref hp, 1000, 10000))
+            {
+                v       = v with { StaticHp = Math.Max(1, hp) };
+                changed = true;
+            }
+        }
+
+        var jitter = v.Jitter;
+        if (ImGui.Checkbox("Randomize each threshold (jitter)", ref jitter))
+        {
+            v       = v with { Jitter = jitter };
+            changed = true;
+        }
+
+        if (v.Jitter)
+        {
+            if (v.Mode == ThresholdMode.PercentOfMaxHp)
+            {
+                var j = v.JitterPercent;
+                if (ImGui.SliderFloat("Jitter band (+/- %)", ref j, 0f, 50f, "%.0f%%"))
+                {
+                    v       = v with { JitterPercent = j };
+                    changed = true;
+                }
+            }
+            else
+            {
+                var j = v.JitterStaticHp;
+                if (ImGui.InputInt("Jitter band (+/- HP)", ref j, 100, 1000))
+                {
+                    v       = v with { JitterStaticHp = Math.Max(0, j) };
+                    changed = true;
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    private static string SequencingName(SequencingMode v)
+        => v == SequencingMode.Interleaved ? "Interleaved (round-robin over slots)" : "Consecutive (finish a slot before the next)";
+
+    private static string StripTargetName(StripTarget v)
+        => v == StripTarget.Nothing ? "Nothing (shows your body / nude mod)" : "Smallclothes (NPC)";
 
     private static bool EnumCombo<T>(string label, T current, Action<T> set, Func<T, string> name) where T : struct, Enum
     {

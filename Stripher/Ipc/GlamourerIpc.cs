@@ -37,6 +37,7 @@ public sealed class GlamourerIpc : IDisposable
     private readonly ICallGateSubscriber<int, uint, int>                                        _unlockState;
     private readonly ICallGateSubscriber<int, uint, (int, bool, bool)>                          _canUnlock;
     private readonly ICallGateSubscriber<uint, int>                                             _unlockAll;
+    private readonly ICallGateSubscriber<Dictionary<Guid, string>>                              _getDesignList;
     private readonly ICallGateSubscriber<nint, object?>                                         _stateChanged;
     private readonly ICallGateSubscriber<object?>                                               _initialized;
     private readonly ICallGateSubscriber<object?>                                               _disposed;
@@ -59,6 +60,7 @@ public sealed class GlamourerIpc : IDisposable
         _unlockState  = pi.GetIpcSubscriber<int, uint, int>("Glamourer.UnlockState");
         _canUnlock    = pi.GetIpcSubscriber<int, uint, (int, bool, bool)>("Glamourer.CanUnlock");
         _unlockAll    = pi.GetIpcSubscriber<uint, int>("Glamourer.UnlockAll");
+        _getDesignList = pi.GetIpcSubscriber<Dictionary<Guid, string>>("Glamourer.GetDesignList.V2");
         // Note: Glamourer really does publish its state events under "Penumbra." labels (Glamourer.Api/IpcSubscribers/State.cs).
         _stateChanged = pi.GetIpcSubscriber<nint, object?>("Penumbra.StateChanged.V2");
         _initialized  = pi.GetIpcSubscriber<object?>("Glamourer.Initialized");
@@ -142,6 +144,10 @@ public sealed class GlamourerIpc : IDisposable
         var (ec, locked, can) = _canUnlock.InvokeFunc(objectIndex, key);
         return ((GlamourerEc)ec, locked, can);
     }
+
+    /// <summary> All designs: GUID to display name (Glamourer.Api/IpcSubscribers/Designs.cs, GetDesignList). </summary>
+    public Dictionary<Guid, string> GetDesignList()
+        => _getDesignList.InvokeFunc();
 
     public int UnlockAll(uint key)
         => _unlockAll.InvokeFunc(key);

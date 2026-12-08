@@ -95,6 +95,25 @@ public enum ContentCategory
     Other,
 }
 
+/// <summary>
+/// "Happen at the same time as": points at one step of another slot in the same template. The step is a stage number
+/// (0-based) or <see cref="StripStep"/> for that slot's strip (Strip mode, or the final strip after its stages).
+/// </summary>
+[Serializable]
+public class StageLink
+{
+    public const int StripStep = -1;
+
+    public ManagedSlot Slot { get; set; }
+    public int Step { get; set; }
+
+    public StageLink Clone()
+        => new() { Slot = Slot, Step = Step };
+
+    public bool Is(ManagedSlot slot, int step)
+        => Slot == slot && Step == step;
+}
+
 [Serializable]
 public class ReplaceStage
 {
@@ -123,6 +142,9 @@ public class ReplaceStage
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<string> OptionValues { get; set; } = [];
 
+    /// <summary> If set, this stage waits for that step of another slot and happens in the same strip step. </summary>
+    public StageLink? Link { get; set; }
+
     public string Describe()
         => Type switch
         {
@@ -144,6 +166,7 @@ public class ReplaceStage
             OptionMod    = OptionMod,
             OptionGroup  = OptionGroup,
             OptionValues = [.. OptionValues],
+            Link         = Link?.Clone(),
         };
 }
 
@@ -160,6 +183,15 @@ public class SlotConfig
     /// <summary> After the stages have run once, empty the slot. Without it the slot stays at its last stage. Stages never loop. </summary>
     public bool FinalStrip { get; set; }
 
+    /// <summary> If set, this slot's strip (Strip mode, or the final strip in Replace mode) waits for that step of another slot. </summary>
+    public StageLink? StripLink { get; set; }
+
+    /// <summary> Whether this slot has the given step (a stage number, or the strip). </summary>
+    public bool HasStep(int step)
+        => step == StageLink.StripStep
+            ? Mode == StripMode.Strip || FinalStrip
+            : Mode == StripMode.Replace && step >= 0 && step < Stages.Count;
+
     public SlotConfig Clone()
         => new()
         {
@@ -168,8 +200,27 @@ public class SlotConfig
             Mode       = Mode,
             Stages     = Stages.Select(st => st.Clone()).ToList(),
             FinalStrip = FinalStrip,
+            StripLink  = StripLink?.Clone(),
         };
 }
+
+/// <summary> A link from a strip template to one design row of a Glamourer automation set. </summary>
+[Serializable]
+public class AutomationLink
+{
+    /// <summary> The automation set's name. </summary>
+    public string Set { get; set; } = string.Empty;
+
+    /// <summary> The design as Glamourer saves it in automation.json: the design's GUID, or a special name such as "//Revert". </summary>
+    public string Design { get; set; } = string.Empty;
+
+    public bool Is(string set, string design)
+        => Set == set && Design == design;
+}
+
+/// <summary> Damage threshold settings, either the General tab's or a template's own. </summary>
+public readonly record struct ThresholdSettings(
+    ThresholdMode Mode, float Percent, int StaticHp, bool Jitter, float JitterPercent, int JitterStaticHp);
 
 /// <summary>
 /// A named, saved strip order: everything on the Strip Order tab. One template is in use at a time; it can be chosen by hand or
@@ -188,19 +239,104 @@ public class StripTemplate
     public bool RandomizeOrder { get; set; }
     public bool HideWeaponAtEnd { get; set; } = true;
 
-    /// <summary> Names of Glamourer automation sets. When one of them becomes your enabled set, this template is used. </summary>
+    /// <summary> Glamourer automation designs. When one of them is the top enabled design of your enabled set, this template is used. </summary>
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
-    public List<string> LinkedAutomations { get; set; } = [];
+    public List<AutomationLink> AutomationLinks { get; set; } = [];
+
+    // Per-template settings. "Use default" (true) means the General / Advanced tab setting is used.
+    public bool UseDefaultThreshold { get; set; } = true;
+    public ThresholdMode ThresholdMode { get; set; } = ThresholdMode.PercentOfMaxHp;
+    public float ThresholdPercent { get; set; } = 25f;
+    public int ThresholdStaticHp { get; set; } = 20000;
+    public bool JitterEnabled { get; set; }
+    public float JitterPercent { get; set; } = 5f;
+    public int JitterStaticHp { get; set; } = 2000;
+
+    public bool UseDefaultSequencing { get; set; } = true;
+    public SequencingMode Sequencing { get; set; } = SequencingMode.Interleaved;
+
+    public bool UseDefaultStripTarget { get; set; } = true;
+    public StripTarget StripTarget { get; set; } = StripTarget.Nothing;
 
     public StripTemplate Duplicate(string name)
         => new()
         {
             Name              = name,
             Slots             = Slots.Select(s => s.Clone()).ToList(),
-            RandomizeOrder    = RandomizeOrder,
-            HideWeaponAtEnd   = HideWeaponAtEnd,
-            LinkedAutomations = [],
+            RandomizeOrder        = RandomizeOrder,
+            HideWeaponAtEnd       = HideWeaponAtEnd,
+            AutomationLinks       = [],
+            UseDefaultThreshold   = UseDefaultThreshold,
+            ThresholdMode         = ThresholdMode,
+            ThresholdPercent      = ThresholdPercent,
+            ThresholdStaticHp     = ThresholdStaticHp,
+            JitterEnabled         = JitterEnabled,
+            JitterPercent         = JitterPercent,
+            JitterStaticHp        = JitterStaticHp,
+            UseDefaultSequencing  = UseDefaultSequencing,
+            Sequencing            = Sequencing,
+            UseDefaultStripTarget = UseDefaultStripTarget,
+            StripTarget           = StripTarget,
         };
+
+    public SlotConfig Get(ManagedSlot slot)
+        => Slots.First(s => s.Slot == slot);
+
+    /// <summary> Unlocked slots first (in strip order), locked slots after them. Stable, so each group keeps its order. </summary>
+    public void SortLockedLast()
+        => Slots = Slots.Where(s => !s.Locked).Concat(Slots.Where(s => s.Locked)).ToList();
+
+    /// <summary> Whether a link can be used right now: the partner slot is unlocked and has that step. </summary>
+    public bool LinkActive(StageLink? link)
+        => link != null && Slots.FirstOrDefault(s => s.Slot == link.Slot) is { Locked: false } partner && partner.HasStep(link.Step);
+
+    /// <summary> A stage of a slot was deleted: links to it are removed, links to later stages move up by one. </summary>
+    public void OnStageRemoved(ManagedSlot slot, int stage)
+    {
+        foreach (var link in AllLinks())
+        {
+            if (link.Holder.Slot != slot && link.Link.Slot == slot && link.Link.Step >= stage)
+            {
+                if (link.Link.Step == stage)
+                    link.Clear();
+                else
+                    link.Link.Step--;
+            }
+        }
+    }
+
+    /// <summary> Every link in this template, with a way to remove it. </summary>
+    public IEnumerable<(SlotConfig Holder, StageLink Link, Action Clear)> AllLinks()
+    {
+        foreach (var slot in Slots.ToList())
+        {
+            if (slot.StripLink is { } sl)
+                yield return (slot, sl, () => slot.StripLink = null);
+            foreach (var stage in slot.Stages.ToList())
+                if (stage.Link is { } l)
+                    yield return (slot, l, () => stage.Link = null);
+        }
+    }
+
+    /// <summary> The link held by one step of a slot (a stage number, or the strip). </summary>
+    public static StageLink? LinkOf(SlotConfig slot, int step)
+        => step == StageLink.StripStep ? slot.StripLink : step >= 0 && step < slot.Stages.Count ? slot.Stages[step].Link : null;
+
+    /// <summary> Whether linking (slot, step) to target would make a loop (target already waits, directly or not, on (slot, step)). </summary>
+    public bool WouldLoop(ManagedSlot slot, int step, StageLink target)
+    {
+        var seen    = new HashSet<(ManagedSlot, int)>();
+        var current = target;
+        while (current != null && seen.Add((current.Slot, current.Step)))
+        {
+            if (current.Is(slot, step))
+                return true;
+
+            current = Slots.FirstOrDefault(s => s.Slot == current.Slot) is { } holder ? LinkOf(holder, current.Step) : null;
+        }
+
+        return current != null;
+    }
 
     /// <summary> Make sure every managed slot appears exactly once (config files from older versions or hand edits). </summary>
     public void Normalize()
@@ -209,7 +345,14 @@ public class StripTemplate
         Slots = Slots.Where(s => Enum.IsDefined(s.Slot) && seen.Add(s.Slot)).ToList();
         foreach (var slot in ManagedSlotExtensions.DefaultOrder.Where(s => !seen.Contains(s)))
             Slots.Add(new SlotConfig { Slot = slot });
-        LinkedAutomations = LinkedAutomations.Where(n => n.Length > 0).Distinct().ToList();
+        AutomationLinks = AutomationLinks.Where(l => l.Set.Length > 0 && l.Design.Length > 0)
+            .DistinctBy(l => (l.Set, l.Design)).ToList();
+        SortLockedLast();
+
+        // Drop links that point at their own slot or are broken. Loops are refused by the editor, and the controller never gets stuck on one.
+        foreach (var (holder, link, clear) in AllLinks())
+            if (link.Slot == holder.Slot || !Enum.IsDefined(link.Slot) || link.Step < StageLink.StripStep)
+                clear();
         if (string.IsNullOrWhiteSpace(Name))
             Name = "Unnamed template";
     }
@@ -218,7 +361,7 @@ public class StripTemplate
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 2;
+    public int Version { get; set; } = 3;
 
     // General
     public bool Enabled { get; set; } = true;
@@ -285,13 +428,24 @@ public class Configuration : IPluginConfiguration
 
     public bool ChatFeedback { get; set; } = true;
 
+    public ThresholdSettings ThresholdFor(StripTemplate t)
+        => t.UseDefaultThreshold
+            ? new ThresholdSettings(ThresholdMode, ThresholdPercent, ThresholdStaticHp, JitterEnabled, JitterPercent, JitterStaticHp)
+            : new ThresholdSettings(t.ThresholdMode, t.ThresholdPercent, t.ThresholdStaticHp, t.JitterEnabled, t.JitterPercent, t.JitterStaticHp);
+
+    public SequencingMode SequencingFor(StripTemplate t)
+        => t.UseDefaultSequencing ? Sequencing : t.Sequencing;
+
+    public StripTarget StripTargetFor(StripTemplate t)
+        => t.UseDefaultStripTarget ? StripTarget : t.StripTarget;
+
     public bool IsContentEnabled(ContentCategory c)
         => !EnabledContent.TryGetValue(c, out var v) || v;
 
     /// <summary> Upgrade older settings and repair hand edits: at least one template, every slot exactly once, a valid active template. </summary>
     public void Normalize()
     {
-        Version = 2;
+        Version = 3;
         if (Templates.Count == 0)
         {
             var first = new StripTemplate { Name = "Default" };

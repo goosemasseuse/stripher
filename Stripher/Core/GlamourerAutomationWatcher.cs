@@ -4,17 +4,21 @@ using System.IO;
 using System.Linq;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+using Lumina.Excel.Sheets;
 using Newtonsoft.Json.Linq;
 
 namespace Stripher.Core;
 
 /// <summary>
-/// Finds out which Glamourer automation set is enabled for your character, and switches to the strip template linked to it.
+/// Finds out which design of your character's enabled Glamourer automation set is on top, and switches to the strip template
+/// linked to that design.
 /// <para>
 /// Glamourer has no IPC for automation sets (Glamourer.Api/IpcSubscribers has Designs, Items, PluginState and State only), so this
 /// reads Glamourer's own save file, pluginConfigs/Glamourer/automation.json (Glamourer/Services/FilenameService.cs, AutomationFile),
 /// read-only. The format comes from Glamourer/Automation/AutoDesignSet.cs (Serialize) and AutoDesignManager.cs (LoadV1,
-/// UpdateEnabled), and Penumbra.GameData/Actors/ActorIdentifierJson.cs for the "Identifier" objects. If the format ever changes,
+/// UpdateEnabled), Glamourer/Automation/AutoDesign.cs (one design row: "Design", "Type", "Conditions") and
+/// Penumbra.GameData/Actors/ActorIdentifierJson.cs for the "Identifier" objects. If the format ever changes,
 /// this finds no sets and template switching simply stays manual.
 /// </para>
 /// </summary>
@@ -29,6 +33,7 @@ public sealed class GlamourerAutomationWatcher : IDisposable
     private readonly IFramework    _framework;
     private readonly IObjectTable  _objects;
     private readonly IChatGui      _chat;
+    private readonly IDataManager  _data;
     private readonly IPluginLog    _log;
     private readonly Func<bool>    _sessionActive;
 
@@ -36,7 +41,7 @@ public sealed class GlamourerAutomationWatcher : IDisposable
     private DateTime _lastPoll  = DateTime.MinValue;
     private DateTime _fileStamp = DateTime.MinValue;
     private string?  _playerKey;
-    private string?  _lastSeenEnabled;
+    private string?  _lastSeenKey;
     private bool     _needsEvaluation = true;
 
     public string FilePath { get; }
@@ -50,9 +55,17 @@ public sealed class GlamourerAutomationWatcher : IDisposable
     /// <summary> The automation set Glamourer has enabled for your character right now, or null. </summary>
     public string? EnabledSetName { get; private set; }
 
+    /// <summary> The design ids of the enabled set's rows that are on right now (first checkbox ticked, job/gearset matches), top first. </summary>
+    public IReadOnlyList<string> EnabledDesigns { get; private set; } = [];
+
+    /// <summary> The design ids in a set, in Glamourer's order, without duplicates. Empty if the set is unknown. </summary>
+    public IReadOnlyList<string> DesignsIn(string setName)
+        => _sets.FirstOrDefault(s => s.Name == setName) is { } set ? set.Rows.Select(r => r.Design).Distinct().ToList() : [];
+
     public GlamourerAutomationWatcher(Configuration config, IDalamudPluginInterface pi, IFramework framework, IObjectTable objects,
-        IChatGui chat, IPluginLog log, Func<bool> sessionActive)
+        IChatGui chat, IDataManager data, IPluginLog log, Func<bool> sessionActive)
     {
+        _data          = data;
         _config        = config;
         _framework     = framework;
         _objects       = objects;
@@ -114,31 +127,103 @@ public sealed class GlamourerAutomationWatcher : IDisposable
             _needsEvaluation = true;
         }
 
-        EnabledSetName = FindEnabledSet(name, world)?.Name;
-        if (!_needsEvaluation && EnabledSetName == _lastSeenEnabled)
+        var set = FindEnabledSet(name, world);
+        EnabledSetName = set?.Name;
+        EnabledDesigns = set == null ? [] : set.Rows.Where(r => r.Type != 0 && ConditionMet(r, player.ClassJob.RowId)).Select(r => r.Design).ToList();
+
+        // The top enabled design that any template links to decides; Glamourer gives the top row priority too (DesignMerger.Merge).
+        string? linkedDesign = null;
+        StripTemplate? template = null;
+        if (set != null)
+            foreach (var design in EnabledDesigns)
+            {
+                template = _config.Templates.FirstOrDefault(t => t.AutomationLinks.Any(l => l.Is(set.Name, design)));
+                if (template == null)
+                    continue;
+
+                linkedDesign = design;
+                break;
+            }
+
+        var seenKey = template == null ? null : $"{set!.Name}|{linkedDesign}|{template.Id}";
+        if (!_needsEvaluation && seenKey == _lastSeenKey)
             return;
 
         _needsEvaluation = false;
-        _lastSeenEnabled = EnabledSetName;
-        if (EnabledSetName != null)
-            SwitchTo(EnabledSetName);
+        _lastSeenKey     = seenKey;
+        if (template != null)
+            SwitchTo(template, set!.Name, linkedDesign!);
     }
 
-    private void SwitchTo(string setName)
+    private void SwitchTo(StripTemplate template, string setName, string design)
     {
-        if (!_config.FollowGlamourerAutomation)
-            return;
-
-        // The first linked template in the list wins.
-        var template = _config.Templates.FirstOrDefault(t => t.LinkedAutomations.Contains(setName));
-        if (template == null || template.Id == _config.ActiveTemplateId)
+        if (!_config.FollowGlamourerAutomation || template.Id == _config.ActiveTemplateId)
             return;
 
         _config.ActiveTemplateId = template.Id;
         _config.Save();
-        _log.Information($"Glamourer automation '{setName}' is enabled; switched to strip template '{template.Name}'.");
-        _chat.Print($"[Stripher] Glamourer automation \"{setName}\" is on, so Stripher now uses the strip template \"{template.Name}\"."
+        var designName = DesignName(design);
+        _log.Information($"Glamourer automation '{setName}' has '{designName}' on top; switched to strip template '{template.Name}'.");
+        _chat.Print($"[Stripher] Glamourer automation \"{setName}\" is using \"{designName}\", so Stripher now uses the strip template \"{template.Name}\"."
           + (_sessionActive() ? " It takes over from your next fight." : string.Empty));
+    }
+
+    // ---------------------------------------------------------------- design names
+
+    private Dictionary<Guid, string> _designNames = [];
+    private DateTime _designNamesFetched = DateTime.MinValue;
+
+    /// <summary> Set by the plugin: Glamourer's design list (GUID to name), or null if Glamourer is not available. </summary>
+    public Func<Dictionary<Guid, string>?>? DesignListSource { get; set; }
+
+    /// <summary> A design's name for display. Special entries are the ones in Glamourer/Designs/Special (SerializedName). </summary>
+    public string DesignName(string design)
+    {
+        switch (design)
+        {
+            case "//Revert":         return "Revert (game state)";
+            case "//Random":         return "Random design";
+            case "//QuickSelection": return "Quick Design Bar selection";
+        }
+
+        if ((DateTime.UtcNow - _designNamesFetched).TotalSeconds > 10)
+        {
+            _designNamesFetched = DateTime.UtcNow;
+            try
+            {
+                _designNames = DesignListSource?.Invoke() ?? _designNames;
+            }
+            catch (Exception ex)
+            {
+                _log.Debug($"Could not get Glamourer's design list: {ex.Message}");
+            }
+        }
+
+        return Guid.TryParse(design, out var id) && _designNames.TryGetValue(id, out var name) ? name : $"Unknown design ({design})";
+    }
+
+    // ---------------------------------------------------------------- conditions
+
+    /// <summary>
+    /// A row's job or gearset condition, as in Glamourer/Designs/DesignConditions.cs (Match): no "Conditions" means always,
+    /// "Gearset" compares with the current gearset (AutoDesignApplier.CheckGearset), "JobGroup" is a ClassJobCategory row that must
+    /// contain your job (Penumbra.GameData/Structs/JobGroup.cs reads the category's bool column at RowOffset + 4 + job id).
+    /// </summary>
+    private unsafe bool ConditionMet(DesignRow row, uint job)
+    {
+        if (row.Gearset >= 0)
+        {
+            var module = RaptureGearsetModule.Instance();
+            return module != null && module->CurrentGearsetIndex == row.Gearset;
+        }
+
+        if (row.JobGroup <= 0)
+            return true;
+
+        if (!_data.GetExcelSheet<ClassJobCategory>().TryGetRow((uint)row.JobGroup, out var category))
+            return false;
+
+        return category.ExcelPage.ReadBool(category.RowOffset + 4 + job);
     }
 
     private void ReloadIfChanged()
@@ -187,6 +272,18 @@ public sealed class GlamourerAutomationWatcher : IDisposable
             var set = new AutomationSet(name, token["Enabled"]?.Value<bool>() ?? false, token["Priority"]?.Value<int>() ?? 0);
             if (token["Identifier"] is JObject primary && ParsePlayer(primary) is { } p)
                 set.Primary = p;
+            if (token["Designs"] is JArray designs)
+                foreach (var d in designs.OfType<JObject>())
+                {
+                    var design = d["Design"]?.Value<string>();
+                    if (string.IsNullOrEmpty(design))
+                        continue;
+
+                    var conditions = d["Conditions"] as JObject;
+                    set.Rows.Add(new DesignRow(design, d["Type"]?.Value<int>() ?? 0,
+                        conditions?["JobGroup"]?.Value<int>() ?? -1, conditions?["Gearset"]?.Value<short>() ?? (short)-1));
+                }
+
             if (token["SecondaryIdentifiers"] is JArray secondary)
                 foreach (var id in secondary.OfType<JObject>())
                     if (ParsePlayer(id) is { } sp)
@@ -231,5 +328,9 @@ public sealed class GlamourerAutomationWatcher : IDisposable
         public readonly int    Priority = priority;
         public (string Name, ushort World)? Primary;
         public readonly List<(string Name, ushort World)> Secondary = [];
+        public readonly List<DesignRow> Rows = [];
     }
+
+    /// <summary> One design row of an automation set. Type 0 means none of its application boxes are ticked: it applies nothing. </summary>
+    private readonly record struct DesignRow(string Design, int Type, int JobGroup, short Gearset);
 }
