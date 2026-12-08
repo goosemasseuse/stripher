@@ -108,3 +108,9 @@ Open an issue at https://github.com/goosemasseuse/stripher/issues and include:
 - **"Glamourer not found" in red:** make sure Glamourer is installed and enabled in `/xlplugins`.
 - **Build says it cannot find Dalamud:** run the game with Dalamud once first. If XIVLauncher is installed in a non-default place, set an environment variable `DALAMUD_HOME` to the folder that contains `Dalamud.dll`.
 - **Nothing happens when hit:** check the top line says **Armed**, the content type shown is ticked, and that you are actually in combat (the mob must have aggro).
+
+---
+
+## 📜 License
+
+[MIT](LICENSE) — free to use, modify, and share.

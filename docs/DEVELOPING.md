@@ -1,4 +1,4 @@
-# Developing and publishing Stripher
+# 🛠️ Developing and publishing Stripher
 
 This guide covers four things, in order: putting the project on GitHub, building it in Visual Studio, testing your build in the game, and publishing releases so other people can install Stripher from the plugin installer.
 
@@ -6,7 +6,7 @@ You need Visual Studio, GitKraken, a GitHub account (`goosemasseuse`), and XIVLa
 
 ---
 
-## 1. Put the project on GitHub (one time)
+## 🐙 Put the project on GitHub — *one time*
 
 1. **Create the empty repository.** On github.com, click **+ > New repository**.
    - Name: `stripher`
@@ -19,11 +19,11 @@ You need Visual Studio, GitKraken, a GitHub account (`goosemasseuse`), and XIVLa
 4. **Commit and push.** In GitKraken, the files show up under **Unstaged Files**. Click **Stage all changes**, type a message such as `Initial commit`, click **Commit**, then **Push**. If GitKraken asks which branch to push to, use `main`.
 5. **Check the build ran.** On github.com, open the repository's **Actions** tab. A **Build** run should start and turn green after a few minutes. That proves the project compiles on GitHub's machines.
 
-**Licence (optional but recommended):** a public repository without a licence means nobody may legally reuse the code. If you want one, on github.com use **Add file > Create new file**, name it `LICENSE`, and pick a template (for example AGPL-3.0, the licence Dalamud uses, or MIT). This is your call; nothing else depends on it.
+**Licence:** the project is MIT-licensed (see `LICENSE` in the repository root), so anyone may use, change and share the code.
 
 ---
 
-## 2. Build in Visual Studio
+## 🏗️ Build in Visual Studio
 
 1. **Make sure Dalamud's files are on your PC.** The build reads Dalamud's DLLs from `%AppData%\XIVLauncher\addon\Hooks\dev\`. Run the game with Dalamud once and that folder normally exists.
    - Check it: press `Win + R`, paste `%AppData%\XIVLauncher\addon\Hooks\dev` and press Enter. You should see a folder full of files including `Dalamud.dll`.
@@ -39,9 +39,9 @@ If Visual Studio says it can't open `.slnx` files, update it via **Help > Check 
 
 ---
 
-## 3. Test your build in the game (dev plugin)
+## 🧪 Test your build in the game — *dev plugin*
 
-1. **Disable the other copy first.** Dalamud can't load two plugins with the same name. If you installed Stripher from the repository (section 4) or had an older dev copy, disable it in `/xlplugins`.
+1. **Disable the other copy first.** Dalamud can't load two plugins with the same name. If you installed Stripher from the repository (see *Publish a release*) or had an older dev copy, disable it in `/xlplugins`.
 2. `/xlsettings` > **Experimental** > **Dev Plugin Locations**: add `C:\dev\stripher\Stripher\bin\x64\Release\Stripher.dll`, click **+**, then **Save and Close**. Remove any old paths, such as the one you used for the test zips.
 3. `/xlplugins` > **Dev Tools > Installed Dev Plugins** > enable **Stripher**.
 4. After each rebuild, turn it off and on there to load the new DLL. You don't need to restart the game.
@@ -50,7 +50,7 @@ Your settings are kept between rebuilds.
 
 ---
 
-## 4. Publish a release (every time you want players to get an update)
+## 🚀 Publish a release — *every time players should get an update*
 
 Players install from `repo.json`, a small file at the root of the repository that Dalamud reads. You never edit it by hand: the **Release** workflow writes it for you whenever you push a version tag.
 
@@ -66,7 +66,7 @@ The first release is what creates `repo.json`, so the install URL below only wor
 
 ---
 
-## 5. How players install it
+## 📦 How players install it
 
 Share these steps (they are also in the README):
 
@@ -77,19 +77,19 @@ Share these steps (they are also in the README):
 
 After a new release, players get the update through the plugin installer as usual. GitHub can cache `repo.json` for a few minutes, so an update may take a short while to appear.
 
-**Your own setup:** use either the dev plugin (section 3) or the repository install, not both at once. To test exactly what players get, disable the dev plugin and install from the repository.
+**Your own setup:** use either the dev plugin (see *Test your build in the game*) or the repository install, not both at once. To test exactly what players get, disable the dev plugin and install from the repository.
 
 ---
 
-## 6. Changing the icon
+## 🖼️ Changing the icon
 
 Replace `images\icon.png`. It must be **square** and at most **512×512**; Dalamud rejects anything larger. It reaches players from the `main` branch (`IconUrl` in `repo.json`) as soon as you push it. Dalamud keeps icons in memory until the game restarts, so you can either restart or use `/xldev` > **Plugins > Clear cached images/icons**.
 
 ---
 
-## If something goes wrong
+## 🔧 If something goes wrong
 
-- **The Build or Release run is red:** open the run on github.com, click the failed step, and copy the last red lines to me.
+- **The Build or Release run is red:** open the run on github.com, click the failed step, and copy the last red lines.
 - **The Release run fails at "Update repo.json":** check **Settings > Actions > General > Workflow permissions** on github.com and select **Read and write permissions**. The workflow already asks for that permission, but an account-level setting can block it.
 - **The tag already exists:** delete it in GitKraken (right-click the tag > Delete, including on origin), and on github.com delete the release with the same name, then tag again.
 - **Players don't see Stripher in the installer:** open the `repo.json` URL in a browser. It should show a list with one entry. If it shows "404", the first release hasn't run yet or the repository is private.
