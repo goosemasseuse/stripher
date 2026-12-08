@@ -1,0 +1,96 @@
+using Dalamud.Plugin.Services;
+using Lumina.Excel.Sheets;
+
+namespace Stripher.Core;
+
+/// <summary>
+/// Maps the current territory to one of the spec's content categories, using the game's own data sheets
+/// (TerritoryType -> ContentFinderCondition -> ContentType). The ContentType row ids below are game data, not code we could
+/// read in a repository; the config window shows the detected category so it can be checked in game.
+/// </summary>
+public sealed class ContentClassifier(IDataManager data, IClientState clientState)
+{
+    // ContentType sheet row ids.
+    private const uint ContentTypeDungeons     = 2;
+    private const uint ContentTypeTrials       = 4;
+    private const uint ContentTypeRaids        = 5;
+    private const uint ContentTypePvP          = 6;
+    private const uint ContentTypeDeepDungeons = 21;
+    private const uint ContentTypeUltimate     = 28;
+
+    private uint            _cachedTerritory = uint.MaxValue;
+    private ContentCategory _cachedCategory  = ContentCategory.Other;
+    private string          _cachedName      = string.Empty;
+
+    public string CurrentDutyName
+    {
+        get
+        {
+            Refresh();
+            return _cachedName;
+        }
+    }
+
+    public ContentCategory Current
+    {
+        get
+        {
+            Refresh();
+            return _cachedCategory;
+        }
+    }
+
+    private void Refresh()
+    {
+        var territory = clientState.TerritoryType;
+        if (territory == _cachedTerritory)
+            return;
+
+        _cachedTerritory = territory;
+        (_cachedCategory, _cachedName) = Classify(territory);
+    }
+
+    private (ContentCategory, string) Classify(uint territoryId)
+    {
+        if (clientState.IsPvP)
+            return (ContentCategory.PvP, "PvP");
+
+        var sheet = data.GetExcelSheet<TerritoryType>();
+        if (!sheet.TryGetRow(territoryId, out var territory))
+            return (ContentCategory.Other, string.Empty);
+
+        if (territory.IsPvpZone)
+            return (ContentCategory.PvP, "PvP");
+
+        var cfcId = territory.ContentFinderCondition.RowId;
+        if (cfcId == 0 || !territory.ContentFinderCondition.IsValid)
+        {
+            var placeName = territory.PlaceName.IsValid ? territory.PlaceName.Value.Name.ExtractText() : string.Empty;
+            return (ContentCategory.Overworld, placeName);
+        }
+
+        var cfc  = territory.ContentFinderCondition.Value;
+        var name = cfc.Name.ExtractText();
+        if (cfc.PvP)
+            return (ContentCategory.PvP, name);
+
+        var type = cfc.ContentType.RowId;
+        return type switch
+        {
+            ContentTypeDungeons     => (ContentCategory.Dungeon, name),
+            ContentTypeTrials       => (ContentCategory.Trial, name),
+            ContentTypeDeepDungeons => (ContentCategory.DeepDungeon, name),
+            ContentTypeUltimate     => (ContentCategory.SavageUltimate, name),
+            ContentTypePvP          => (ContentCategory.PvP, name),
+            ContentTypeRaids when IsSavage(name)          => (ContentCategory.SavageUltimate, name),
+            ContentTypeRaids when cfc.QueueMaxPlayers > 8 => (ContentCategory.AllianceRaid, name),
+            ContentTypeRaids                              => (ContentCategory.NormalRaid, name),
+            _                                             => (ContentCategory.Other, name),
+        };
+    }
+
+    // English client duty names carry "(Savage)" / "(Ultimate)". Other client languages fall back to Normal Raid.
+    private static bool IsSavage(string name)
+        => name.Contains("(Savage)", System.StringComparison.OrdinalIgnoreCase)
+         || name.Contains("(Ultimate)", System.StringComparison.OrdinalIgnoreCase);
+}

@@ -1,0 +1,102 @@
+using Dalamud.Game.Command;
+using Dalamud.Interface.Windowing;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using Stripher.Core;
+using Stripher.Ipc;
+using Stripher.Windows;
+
+namespace Stripher;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    [PluginService] internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+    [PluginService] internal static ICommandManager CommandManager { get; private set; } = null!;
+    [PluginService] internal static IClientState ClientState { get; private set; } = null!;
+    [PluginService] internal static IObjectTable ObjectTable { get; private set; } = null!;
+    [PluginService] internal static IFramework Framework { get; private set; } = null!;
+    [PluginService] internal static ICondition Condition { get; private set; } = null!;
+    [PluginService] internal static IChatGui ChatGui { get; private set; } = null!;
+    [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
+    [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+
+    private const string CommandName = "/stripher";
+
+    public Configuration Configuration { get; }
+    public GlamourerIpc Glamourer { get; }
+    public PenumbraIpc Penumbra { get; }
+    public ContentClassifier Content { get; }
+    public StripController Controller { get; }
+
+    public readonly WindowSystem WindowSystem = new("Stripher");
+    private ConfigWindow ConfigWindow { get; }
+
+    public Plugin()
+    {
+        Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        Configuration.Normalize();
+
+        Glamourer  = new GlamourerIpc(PluginInterface);
+        Penumbra   = new PenumbraIpc(PluginInterface);
+        Content    = new ContentClassifier(DataManager, ClientState);
+        Controller = new StripController(Configuration, Glamourer, Penumbra, Content, Framework, ObjectTable, Condition, ClientState, ChatGui, Log);
+
+        ConfigWindow = new ConfigWindow(this, DataManager);
+        WindowSystem.AddWindow(ConfigWindow);
+
+        CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
+        {
+            // The plugin installer shows this under the description, so every subcommand is listed here.
+            HelpMessage = "Open the settings window.\n"
+                        + "/stripher redress → Put your outfit back to how it was when stripping started. Stays armed.\n"
+                        + "/stripher panic → Redress immediately and disarm until resumed.\n"
+                        + "/stripher resume → Re-arm after a panic (alias: /stripher unpanic).",
+        });
+
+        PluginInterface.UiBuilder.Draw         += WindowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi += ToggleConfigUi;
+        PluginInterface.UiBuilder.OpenMainUi   += ToggleConfigUi;
+    }
+
+    public void Dispose()
+    {
+        PluginInterface.UiBuilder.Draw         -= WindowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi -= ToggleConfigUi;
+        PluginInterface.UiBuilder.OpenMainUi   -= ToggleConfigUi;
+        CommandManager.RemoveHandler(CommandName);
+
+        WindowSystem.RemoveAllWindows();
+        ConfigWindow.Dispose();
+
+        // Redresses if a session is active, so unloading the plugin never leaves you stripped or locked.
+        Controller.Dispose();
+        Glamourer.Dispose();
+    }
+
+    private void OnCommand(string command, string args)
+    {
+        switch (args.Trim().ToLowerInvariant())
+        {
+            case "":
+                ConfigWindow.IsOpen = true;
+                break;
+            case "redress":
+                Controller.CommandRedress();
+                break;
+            case "panic":
+                Controller.CommandPanic();
+                break;
+            case "resume":
+            case "unpanic":
+                Controller.CommandResume();
+                break;
+            default:
+                ChatGui.Print("[Stripher] Usage: /stripher [redress | panic | resume]");
+                break;
+        }
+    }
+
+    public void ToggleConfigUi()
+        => ConfigWindow.Toggle();
+}

@@ -1,0 +1,165 @@
+using System;
+using System.Collections.Generic;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
+using Newtonsoft.Json.Linq;
+
+namespace Stripher.Ipc;
+
+/// <summary>
+/// Thin wrapper over Glamourer's IPC, using Dalamud's raw call gates so we do not depend on a Glamourer.Api NuGet build.
+/// Every label and type signature below was copied from Ottermandias/Glamourer.Api (IpcSubscribers/*.cs, API 1.9,
+/// Glamourer.Api 2.8.3) and checked against the providers in Ottermandias/Glamourer (Glamourer/Api/IpcProviders.cs).
+/// See docs/IPC-VERIFICATION.md for the details and behaviour notes.
+/// </summary>
+public sealed class GlamourerIpc : IDisposable
+{
+    // Glamourer.Api.Enums.ApplyFlag
+    public const ulong FlagOnce      = 0x01;
+    public const ulong FlagEquipment = 0x02;
+    public const ulong FlagCustomize = 0x04;
+    public const ulong FlagLock      = 0x08;
+
+    // Glamourer.Api.Enums.MetaFlag
+    public const ulong MetaWeaponState = 0x08;
+
+    // Glamourer.Api.Enums.ApiEquipSlot for the weapons.
+    public const byte SlotMainHand = 1;
+    public const byte SlotOffHand  = 2;
+
+    public const int RequiredMajor = 1;
+
+    private readonly ICallGateSubscriber<(int, int)>                                            _apiVersion;
+    private readonly ICallGateSubscriber<int, uint, (int, JObject?)>                            _getState;
+    private readonly ICallGateSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int> _setItem;
+    private readonly ICallGateSubscriber<int, ulong, bool, uint, ulong, int>                    _setMetaState;
+    private readonly ICallGateSubscriber<int, uint, ulong, int>                                 _revertState;
+    private readonly ICallGateSubscriber<int, uint, ulong, int>                                 _reapplyState;
+    private readonly ICallGateSubscriber<int, uint, int>                                        _unlockState;
+    private readonly ICallGateSubscriber<int, uint, (int, bool, bool)>                          _canUnlock;
+    private readonly ICallGateSubscriber<uint, int>                                             _unlockAll;
+    private readonly ICallGateSubscriber<nint, object?>                                         _stateChanged;
+    private readonly ICallGateSubscriber<object?>                                               _initialized;
+    private readonly ICallGateSubscriber<object?>                                               _disposed;
+
+    private readonly Action<nint> _onStateChanged;
+
+    /// <summary> Invoked with the game object address whenever any actor's Glamourer state changes. </summary>
+    public event Action<nint>? StateChanged;
+
+    public event Action? AvailabilityChanged;
+
+    public GlamourerIpc(IDalamudPluginInterface pi)
+    {
+        _apiVersion   = pi.GetIpcSubscriber<(int, int)>("Glamourer.ApiVersion.V2");
+        _getState     = pi.GetIpcSubscriber<int, uint, (int, JObject?)>("Glamourer.GetState");
+        _setItem      = pi.GetIpcSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int>("Glamourer.SetItem.V3");
+        _setMetaState = pi.GetIpcSubscriber<int, ulong, bool, uint, ulong, int>("Glamourer.SetMetaState");
+        _revertState  = pi.GetIpcSubscriber<int, uint, ulong, int>("Glamourer.RevertState");
+        _reapplyState = pi.GetIpcSubscriber<int, uint, ulong, int>("Glamourer.ReapplyState");
+        _unlockState  = pi.GetIpcSubscriber<int, uint, int>("Glamourer.UnlockState");
+        _canUnlock    = pi.GetIpcSubscriber<int, uint, (int, bool, bool)>("Glamourer.CanUnlock");
+        _unlockAll    = pi.GetIpcSubscriber<uint, int>("Glamourer.UnlockAll");
+        // Note: Glamourer really does publish its state events under "Penumbra." labels (Glamourer.Api/IpcSubscribers/State.cs).
+        _stateChanged = pi.GetIpcSubscriber<nint, object?>("Penumbra.StateChanged.V2");
+        _initialized  = pi.GetIpcSubscriber<object?>("Glamourer.Initialized");
+        _disposed     = pi.GetIpcSubscriber<object?>("Glamourer.Disposed");
+
+        _onStateChanged = addr => StateChanged?.Invoke(addr);
+        _stateChanged.Subscribe(_onStateChanged);
+        _initialized.Subscribe(OnInitialized);
+        _disposed.Subscribe(OnDisposed);
+    }
+
+    public void Dispose()
+    {
+        _stateChanged.Unsubscribe(_onStateChanged);
+        _initialized.Unsubscribe(OnInitialized);
+        _disposed.Unsubscribe(OnDisposed);
+    }
+
+    private void OnInitialized()
+    {
+        _versionCheckedAt = DateTime.MinValue;
+        AvailabilityChanged?.Invoke();
+    }
+
+    private void OnDisposed()
+    {
+        _versionCheckedAt = DateTime.MinValue;
+        AvailabilityChanged?.Invoke();
+    }
+
+    private (int Major, int Minor)? _cachedVersion;
+    private DateTime _versionCheckedAt = DateTime.MinValue;
+
+    /// <summary> Returns the API version, or null if Glamourer is not loaded. Cached for 2 seconds (a missing provider throws). </summary>
+    public (int Major, int Minor)? ApiVersion()
+    {
+        if ((DateTime.UtcNow - _versionCheckedAt).TotalSeconds < 2)
+            return _cachedVersion;
+
+        _versionCheckedAt = DateTime.UtcNow;
+        try
+        {
+            _cachedVersion = _apiVersion.InvokeFunc();
+        }
+        catch
+        {
+            _cachedVersion = null;
+        }
+
+        return _cachedVersion;
+    }
+
+    public bool IsAvailable
+        => ApiVersion() is { Major: RequiredMajor };
+
+    public (GlamourerEc, JObject?) GetState(int objectIndex, uint key)
+    {
+        var (ec, obj) = _getState.InvokeFunc(objectIndex, key);
+        return ((GlamourerEc)ec, obj);
+    }
+
+    /// <summary> itemId 0 means "Nothing" for that slot (Glamourer resolves it to its Nothing item). </summary>
+    public GlamourerEc SetItem(int objectIndex, byte slot, ulong itemId, byte stain1, byte stain2, uint key, ulong flags)
+        // A List<byte> (not byte[]) so that Dalamud's IPC type conversion serializes it as a JSON array into IReadOnlyList<byte>.
+        => (GlamourerEc)_setItem.InvokeFunc(objectIndex, slot, itemId, new List<byte> { stain1, stain2 }, key, flags);
+
+    public GlamourerEc SetMetaState(int objectIndex, ulong metaFlags, bool value, uint key, ulong flags)
+        => (GlamourerEc)_setMetaState.InvokeFunc(objectIndex, metaFlags, value, key, flags);
+
+    public GlamourerEc RevertState(int objectIndex, uint key, ulong flags)
+        => (GlamourerEc)_revertState.InvokeFunc(objectIndex, key, flags);
+
+    public GlamourerEc ReapplyState(int objectIndex, uint key, ulong flags)
+        => (GlamourerEc)_reapplyState.InvokeFunc(objectIndex, key, flags);
+
+    public GlamourerEc UnlockState(int objectIndex, uint key)
+        => (GlamourerEc)_unlockState.InvokeFunc(objectIndex, key);
+
+    public (GlamourerEc Ec, bool IsLocked, bool CanUnlock) CanUnlock(int objectIndex, uint key)
+    {
+        var (ec, locked, can) = _canUnlock.InvokeFunc(objectIndex, key);
+        return ((GlamourerEc)ec, locked, can);
+    }
+
+    public int UnlockAll(uint key)
+        => _unlockAll.InvokeFunc(key);
+}
+
+/// <summary> Mirror of Glamourer.Api.Enums.GlamourerApiEc. </summary>
+public enum GlamourerEc
+{
+    Success              = 0,
+    NothingDone          = 1,
+    ActorNotFound        = 2,
+    ActorNotHuman        = 3,
+    DesignNotFound       = 4,
+    ItemInvalid          = 5,
+    InvalidKey           = 6,
+    InvalidState         = 7,
+    CouldNotParse        = 8,
+    DesignWriteProtected = 9,
+    UnknownError         = int.MaxValue,
+}
