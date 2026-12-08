@@ -2,12 +2,13 @@
 <!-- Same structure as goatcorp/SamplePlugin (Dalamud.NET.Sdk 15 / API 15). -->
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.1.5.0</Version>
+    <Version>0.1.6.0</Version>
     <Author>Foxxy (goosemasseuse)</Author>
     <Name>Stripher</Name>
     <Punchline>Auto strip as you "take damage" to your Glamourer outfit in combat.</Punchline>
     <Description>Stripher empties or replaces your Glamourer gear slots one at a time as you take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for "damaged clothing" mod stages).</Description>
     <RepoUrl>https://github.com/goosemasseuse/stripher</RepoUrl>
+    <IconUrl>https://raw.githubusercontent.com/goosemasseuse/stripher/main/images/icon.png</IconUrl>
     <Tags>glamourer;roleplay;appearance</Tags>
     <Nullable>enable</Nullable>
   </PropertyGroup>
