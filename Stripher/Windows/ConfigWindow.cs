@@ -53,7 +53,7 @@ public sealed class ConfigWindow : Window, IDisposable
     public ConfigWindow(Plugin plugin, IDataManager data)
         // The version comes from <Version> in Stripher.csproj (the same number the plugin installer shows), so it updates by itself.
         // "###StripherConfig" keeps the window's id fixed, so its size and position are remembered across versions.
-        : base($"Stripher v{typeof(ConfigWindow).Assembly.GetName().Version?.ToString(3)}###StripherConfig")
+        : base($"Stripher v{VersionText()}###StripherConfig")
     {
         _plugin = plugin;
         _config = plugin.Configuration;
@@ -66,6 +66,10 @@ public sealed class ConfigWindow : Window, IDisposable
     }
 
     public void Dispose() { }
+
+    /// <summary> "0.1.11", or "0.1.11.1" when the fourth number is used. </summary>
+    private static string VersionText()
+        => typeof(ConfigWindow).Assembly.GetName().Version is { } v ? v.ToString(v.Revision > 0 ? 4 : 3) : "?";
 
     public override void Draw()
     {
@@ -123,9 +127,9 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.SameLine();
         ImGui.TextUnformatted($"  Template: {_config.ActiveTemplate.Name}");
 
-        ImGui.SameLine();
+        // Second line: where you are, what you play, and what one piece costs there.
         var category = _plugin.Content.Current;
-        ImGui.TextUnformatted($"  Current Location: {category}{(_config.IsContentEnabled(category) ? string.Empty : " (off)")}");
+        ImGui.TextUnformatted($"Current Location: {category}{(_config.IsContentEnabled(category) ? string.Empty : " (off)")}");
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(string.IsNullOrEmpty(_plugin.Content.CurrentDutyName) ? "No duty." : _plugin.Content.CurrentDutyName);
 
@@ -139,6 +143,9 @@ public sealed class ConfigWindow : Window, IDisposable
         else
             ImGui.TextUnformatted(classText);
 
+        ImGui.SameLine();
+        ImGui.TextUnformatted(" ");
+        ImGui.SameLine();
         DrawThresholdHere();
 
         var g = _plugin.Glamourer.ApiVersion();
