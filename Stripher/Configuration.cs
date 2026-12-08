@@ -171,8 +171,8 @@ public class Configuration : IPluginConfiguration
     public bool OutfitChangeDetection { get; set; } = true;
     public int OutfitChangeSensitivity { get; set; } = 1;
 
-    /// <summary> Lock the Glamourer state with Stripher's key while a session is active (blocks automations, see docs). </summary>
-    public bool LockAppearance { get; set; } = true;
+    /// <summary> If something else (an automation, a job change, a zone change) puts stripped clothes back on mid-session, strip them again. </summary>
+    public bool KeepStripped { get; set; } = true;
 
     public StripTarget StripTarget { get; set; } = StripTarget.Nothing;
 

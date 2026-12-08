@@ -405,6 +405,9 @@ public sealed class ConfigWindow : Window, IDisposable
             changed      = true;
         }
 
+        // Each stage keeps its own search text, and the results list is drawn right under that stage's box.
+        // (v0.1 shared one search string between all stages, which mirrored typing into every box and let a click on the
+        // first stage's results change the wrong stage.)
         var search = _itemSearch.GetValueOrDefault(stage, string.Empty);
         ImGui.SetNextItemWidth(250);
         if (ImGui.InputText("Search by name", ref search, 64))
@@ -648,15 +651,15 @@ public sealed class ConfigWindow : Window, IDisposable
             ? "Nothing (shows your body / nude mod)"
             : "Smallclothes (NPC)");
 
-        var lockState = _config.LockAppearance;
-        if (ImGui.Checkbox("Lock my Glamourer appearance while stripped", ref lockState))
+        var keep = _config.KeepStripped;
+        if (ImGui.Checkbox("Keep me stripped if something re-dresses me", ref keep))
         {
-            _config.LockAppearance = lockState;
-            changed                = true;
+            _config.KeepStripped = keep;
+            changed              = true;
         }
 
-        Help("Glamourer locks are per character, not per slot. While locked, Glamourer automations, job/gearset changes and "
-          + "zone changes cannot put clothes back on, but you also cannot apply a Glamourer design until you redress.");
+        Help("If a Glamourer automation, a job or gearset change, or a zone change puts clothes you lost back on, Stripher takes "
+          + "them off again. Redraws do not re-dress you anyway. To get dressed on purpose, use /stripher redress.");
 
         var detect = _config.OutfitChangeDetection;
         if (ImGui.Checkbox("Detect outfit changes mid-session (re-baseline)", ref detect))

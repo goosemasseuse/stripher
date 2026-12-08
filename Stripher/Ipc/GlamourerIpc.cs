@@ -18,7 +18,6 @@ public sealed class GlamourerIpc : IDisposable
     public const ulong FlagOnce      = 0x01;
     public const ulong FlagEquipment = 0x02;
     public const ulong FlagCustomize = 0x04;
-    public const ulong FlagLock      = 0x08;
 
     // Glamourer.Api.Enums.MetaFlag
     public const ulong MetaWeaponState = 0x08;

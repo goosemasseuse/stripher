@@ -13,7 +13,7 @@ namespace Stripher.Core;
 /// </summary>
 public sealed class StripController : IDisposable
 {
-    /// <summary> Stripher's lock key, used both for Glamourer state locks and Penumbra temporary settings. ("SHER") </summary>
+    /// <summary> Stripher's key ("SHER"), passed to Glamourer calls and used to tag our Penumbra temporary settings. </summary>
     public const uint GlamourerKey = 0x53484552;
 
     public const int PenumbraKey = 0x53484552;
@@ -36,6 +36,7 @@ public sealed class StripController : IDisposable
     private DateTime? _outOfCombatSince;
     private bool     _selfWriting;
     private bool     _stateDirty;
+    private DateTime _stateDirtyAt;
     private bool     _startupCleanupDone;
     private bool     _warnedNoGlamourer;
 
@@ -212,11 +213,13 @@ public sealed class StripController : IDisposable
         if (_session == null)
             return;
 
-        if (_stateDirty && !_selfWriting)
+        // Wait until Glamourer has been quiet for a moment, so a gearset change that touches several slots is seen as one change.
+        if (_stateDirty && !_selfWriting && (DateTime.UtcNow - _stateDirtyAt).TotalMilliseconds >= AppearanceSettleMs)
         {
             _stateDirty = false;
-            if (_config.OutfitChangeDetection)
-                CheckOutfitChange(player.ObjectIndex, player.MaxHp);
+            CheckAppearance(player.ObjectIndex, player.MaxHp);
+            if (_session == null)
+                return;
         }
 
         if (_session is { PendingSteps: > 0 } s && (DateTime.UtcNow - s.LastStepAt).TotalMilliseconds >= _config.StepDebounceMs)
@@ -383,7 +386,6 @@ public sealed class StripController : IDisposable
         _selfWriting = true;
         try
         {
-            EnsureLocked(objectIndex, s);
             if (weapon)
                 HideWeapon(objectIndex);
             else if (action.IsStrip)
@@ -402,27 +404,18 @@ public sealed class StripController : IDisposable
 
     // ---------------------------------------------------------------- actions
 
-    private ulong LockFlags
-        => GlamourerIpc.FlagOnce | (_config.LockAppearance ? GlamourerIpc.FlagLock : 0);
-
-    private void EnsureLocked(int objectIndex, Session s)
-    {
-        if (!_config.LockAppearance || s.Locked)
-            return;
-
-        // ReapplyState with the Lock flag locks the state with our key (Glamourer/Api/StateApi.cs: Reapply -> ApiHelpers.Lock).
-        var ec = _glamourer.ReapplyState(objectIndex, GlamourerKey, GlamourerIpc.FlagOnce | GlamourerIpc.FlagLock);
-        s.Locked = ec == GlamourerEc.Success;
-        if (!s.Locked)
-            _log.Warning($"Could not lock Glamourer state: {ec}.");
-    }
+    // Stripher never locks your Glamourer state. A locked state is hidden from every plugin without our key: Glamourer's
+    // GetStateBase64 returns InvalidKey (Glamourer/Api/StateApi.cs, ConvertBase64 -> state.CanUnlock(key)), and sync plugins
+    // such as Lightless read it with key 0, so other players would never see the strips. Instead, Once marks our edits as
+    // IpcManual (they survive redraws and automation reapply), and CheckAppearance puts strips back if something else undoes them.
+    private const ulong WriteFlags = GlamourerIpc.FlagOnce;
 
     private void StripSlot(int objectIndex, ManagedSlot slot)
     {
         var itemId = _config.StripTarget == StripTarget.SmallclothesNpc ? SmallclothesId(slot) : 0ul;
-        var ec     = _glamourer.SetItem(objectIndex, (byte)slot, itemId, 0, 0, GlamourerKey, LockFlags);
+        var ec     = _glamourer.SetItem(objectIndex, (byte)slot, itemId, 0, 0, GlamourerKey, WriteFlags);
         if (ec == GlamourerEc.ItemInvalid && itemId != 0)
-            ec = _glamourer.SetItem(objectIndex, (byte)slot, 0, 0, 0, GlamourerKey, LockFlags);
+            ec = _glamourer.SetItem(objectIndex, (byte)slot, 0, 0, 0, GlamourerKey, WriteFlags);
 
         Report(ec, $"strip {slot.DisplayName()}");
     }
@@ -443,16 +436,7 @@ public sealed class StripController : IDisposable
 
     private void HideWeapon(int objectIndex)
     {
-        // Glamourer's SetMetaState checks our key but then changes the state with key 0 (ItemsApi.SetMetaState uses
-        // ApplySettings.Manual), which a locked state rejects. So unlock, hide, and lock again.
-        if (_config.LockAppearance)
-            _glamourer.UnlockState(objectIndex, GlamourerKey);
-
-        var ec = _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, false, GlamourerKey, GlamourerIpc.FlagOnce);
-
-        if (_config.LockAppearance)
-            _glamourer.ReapplyState(objectIndex, GlamourerKey, GlamourerIpc.FlagOnce | GlamourerIpc.FlagLock);
-
+        var ec = _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, false, GlamourerKey, WriteFlags);
         Report(ec, "hide weapon");
     }
 
@@ -466,7 +450,7 @@ public sealed class StripController : IDisposable
         {
             case StageKind.ItemSwap:
             {
-                var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, LockFlags);
+                var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, WriteFlags);
                 Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
                 break;
             }
@@ -544,7 +528,7 @@ public sealed class StripController : IDisposable
 
     // ---------------------------------------------------------------- redress
 
-    /// <summary> Restore the captured baseline, release the lock and remove our Penumbra temporary settings. </summary>
+    /// <summary> Restore the captured baseline and remove our Penumbra temporary settings. </summary>
     private void Redress(string reason, bool silent, AppearanceSnapshot? targetOverride = null)
     {
         var s = _session;
@@ -561,7 +545,7 @@ public sealed class StripController : IDisposable
         _selfWriting = true;
         try
         {
-            // 1. Reset all equipment to the game's own gear; this also releases our lock (StateManager.ResetEquip -> state.Unlock(key)).
+            // 1. Reset all equipment to the game's own gear (this also releases a lock left by Stripher 0.1.6 or older).
             var ec = _glamourer.RevertState(idx, GlamourerKey, GlamourerIpc.FlagEquipment);
             if (ec is not (GlamourerEc.Success or GlamourerEc.NothingDone))
                 _log.Warning($"RevertState returned {ec}.");
@@ -582,7 +566,7 @@ public sealed class StripController : IDisposable
             if (current != null && current.WeaponVisible != target.WeaponVisible)
                 _glamourer.SetMetaState(idx, GlamourerIpc.MetaWeaponState, target.WeaponVisible, 0, GlamourerIpc.FlagOnce);
 
-            // 3. Belt and braces: make sure the state is not left locked by us.
+            // 3. Belt and braces: release a lock that Stripher 0.1.6 or older may have left.
             _glamourer.UnlockState(idx, GlamourerKey);
 
             // 4. Penumbra: drop every temporary setting carrying our key, then redraw.
@@ -633,7 +617,10 @@ public sealed class StripController : IDisposable
 
         var player = _objects.LocalPlayer;
         if (player != null && player.Address == address)
-            _stateDirty = true;
+        {
+            _stateDirty   = true;
+            _stateDirtyAt = DateTime.UtcNow;
+        }
     }
 
     private void RefreshExpected(int objectIndex, Session s)
@@ -644,7 +631,16 @@ public sealed class StripController : IDisposable
         _stateDirty = false;
     }
 
-    private void CheckOutfitChange(int objectIndex, uint maxHp)
+    private const int AppearanceSettleMs = 300;
+    private const int ReStripLimit       = 5;
+    private const int ReStripWindowSec   = 10;
+
+    /// <summary>
+    /// Something other than Stripher changed our Glamourer state. Slots that went back to their pre-strip value (an automation,
+    /// a zone-change revert or a job change re-dressed us) are stripped again. Other changes are a new outfit: the outfit
+    /// change detection re-baselines, or the change is accepted as it is.
+    /// </summary>
+    private void CheckAppearance(int objectIndex, uint maxHp)
     {
         var s = _session!;
         var (ec, state) = _glamourer.GetState(objectIndex, GlamourerKey);
@@ -655,25 +651,88 @@ public sealed class StripController : IDisposable
             .Select(m => m.JsonKey())
             .Where(k => current.Get(k) != s.Expected.Get(k))
             .ToList();
-        if (changed.Count == 0)
+        var redressed  = changed.Where(k => current.Get(k) == s.Baseline.Get(k)).ToList();
+        var other      = changed.Except(redressed).ToList();
+        var weaponBack = !s.Expected.WeaponVisible && current.WeaponVisible;
+        if (changed.Count == 0 && !weaponBack)
             return;
 
-        if (changed.Count < Math.Max(1, _config.OutfitChangeSensitivity))
+        if (other.Count > 0 && _config.OutfitChangeDetection && other.Count >= Math.Max(1, _config.OutfitChangeSensitivity))
         {
-            // A small tweak, below the sensitivity: accept it silently.
-            s.Expected = current;
+            // New outfit: it becomes the baseline for the changed slots; slots we had stripped keep their old baseline.
+            var newBaseline = s.Baseline.Clone();
+            foreach (var key in other)
+                if (current.Get(key) is { } v)
+                    newBaseline.Slots[key] = v;
+
+            Redress("new outfit detected", silent: true, newBaseline);
+            StartSessionWithBaseline(newBaseline, maxHp);
+            Print("New outfit detected: it is the new baseline, stripping starts over.");
             return;
         }
 
-        // New outfit: it becomes the baseline for the changed slots; slots we had stripped keep their old baseline.
-        var newBaseline = s.Baseline.Clone();
-        foreach (var key in changed)
+        // Small tweaks below the sensitivity (or with detection off) are accepted as they are.
+        foreach (var key in other)
             if (current.Get(key) is { } v)
-                newBaseline.Slots[key] = v;
+                s.Expected.Slots[key] = v;
 
-        Redress("new outfit detected", silent: true, newBaseline);
-        StartSessionWithBaseline(newBaseline, maxHp);
-        Print("New outfit detected: it is the new baseline, stripping starts over.");
+        if (redressed.Count == 0 && !weaponBack)
+            return;
+
+        if (!_config.KeepStripped || s.KeepStrippedGaveUp || !TryCountReStrip(s))
+        {
+            // Accept the re-dress.
+            foreach (var key in redressed)
+                if (current.Get(key) is { } v)
+                    s.Expected.Slots[key] = v;
+            if (weaponBack)
+                s.Expected.WeaponVisible = true;
+            return;
+        }
+
+        _selfWriting = true;
+        try
+        {
+            foreach (var key in redressed)
+            {
+                if (s.Expected.Get(key) is not { } want || !TryGetApiSlot(key, out var apiSlot))
+                    continue;
+
+                var r = _glamourer.SetItem(objectIndex, apiSlot, want.ItemId, want.Stain1, want.Stain2, GlamourerKey, WriteFlags);
+                if (r != GlamourerEc.Success)
+                    _log.Warning($"Could not re-strip {key}: {r}.");
+            }
+
+            if (weaponBack)
+                _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, false, GlamourerKey, WriteFlags);
+        }
+        finally
+        {
+            _selfWriting = false;
+        }
+
+        _stateDirty = false;
+        _log.Information($"Re-stripped {redressed.Count} slot(s){(weaponBack ? " and the weapon" : string.Empty)}.");
+        if (_config.ChatFeedback)
+            Print("Something put your clothes back on, so Stripher took them off again.");
+    }
+
+    /// <summary> Guards against a tug of war with another plugin: at most a few re-strips in a short time, then give up for this session. </summary>
+    private bool TryCountReStrip(Session s)
+    {
+        var now = DateTime.UtcNow;
+        while (s.ReStrips.Count > 0 && (now - s.ReStrips.Peek()).TotalSeconds > ReStripWindowSec)
+            s.ReStrips.Dequeue();
+
+        if (s.ReStrips.Count >= ReStripLimit)
+        {
+            s.KeepStrippedGaveUp = true;
+            Print("Something keeps putting your clothes back on, so Stripher stopped fighting it for this session. Redress to reset.");
+            return false;
+        }
+
+        s.ReStrips.Enqueue(now);
+        return true;
     }
 
     // ---------------------------------------------------------------- housekeeping
@@ -690,7 +749,8 @@ public sealed class StripController : IDisposable
             if (ec == GlamourerEc.Success && locked && canUnlock)
             {
                 _glamourer.UnlockState(objectIndex, GlamourerKey);
-                Print("Released a leftover Stripher lock from an earlier session. If you are still stripped, use Glamourer's revert button.");
+                // Stripher 0.1.6 and older locked the state; release such a leftover lock.
+                Print("Released a leftover Stripher lock from an earlier version. If you are still stripped, use Glamourer's revert button.");
             }
 
             if (_penumbra.IsAvailable && _penumbra.RemoveAllTemporaryModSettings(objectIndex, PenumbraKey) == PenumbraEc.Success)
@@ -732,7 +792,8 @@ public sealed class StripController : IDisposable
         public required List<SlotRuntime> Slots;
         public int RoundRobin;
         public bool WeaponDone;
-        public bool Locked;
+        public readonly Queue<DateTime> ReStrips = new();
+        public bool KeepStrippedGaveUp;
         public bool Complete;
         public int StepsTaken;
         public bool AnyPenumbraChange;

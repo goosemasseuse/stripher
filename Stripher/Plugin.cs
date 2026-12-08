@@ -69,7 +69,7 @@ public sealed class Plugin : IDalamudPlugin
         WindowSystem.RemoveAllWindows();
         ConfigWindow.Dispose();
 
-        // Redresses if a session is active, so unloading the plugin never leaves you stripped or locked.
+        // Redresses if a session is active, so unloading the plugin never leaves you stripped.
         Controller.Dispose();
         Glamourer.Dispose();
     }

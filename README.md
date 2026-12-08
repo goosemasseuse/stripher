@@ -64,10 +64,8 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 - **Damage:** every frame Stripher compares your HP to the previous frame. HP lost **while in combat** and in an enabled content type is added up. Healing is ignored. Each time the total reaches the threshold, one step happens and the rest carries over. If one huge hit crosses several thresholds, the steps are queued and applied 400 ms apart (adjustable).
 - **Threshold:** a % of max HP (sampled when the session starts) or a fixed HP number, with optional random jitter.
 - **Session start:** your first qualifying damage. At that moment Stripher snapshots your Glamourer appearance as the **baseline** that redress restores.
-- **Lock:** from the first step until redress, your Glamourer appearance is locked with Stripher's key. Glamourer's lock covers the whole character (it cannot lock single slots), so while you are stripped:
-  - automations, job or gearset changes, zone changes and redraws **cannot** put clothes back on;
-  - you also cannot apply a Glamourer design by hand. Redress first.
-  - Face, hair and body stay exactly as they were; they just can't be changed by automations mid-session.
+- **Staying stripped:** Stripher's changes are manual Glamourer changes, so redraws and automation reapplies leave them alone. If something does put clothes you lost back on (a job or gearset change back to the same gear, a zone change with Glamourer's "revert manual changes" option, an automation edit), Stripher takes them off again. You can turn this off in Advanced. To dress on purpose, use `/stripher redress`.
+- **Mare and Lightless:** your appearance is never locked, so sync plugins read your stripped look and other players see it.
 - **Order:** the 10 slots in the order you set (up and down arrows). Lock a slot to leave it alone. Slots already empty at the start are skipped.
 - **Strip or Replace:** Strip empties the slot ("Nothing" by default, which shows your body / nude mod; "Smallclothes (NPC)" is available in Advanced). Replace runs a list of stages, **once each**, then either stays at the last stage or, with "Strip after the last stage", ends empty.
   - **A, item swap:** a different game item (+ dyes). Search by name in the editor.
@@ -77,7 +75,7 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 - **Sequencing:** *Interleaved* (default) takes one step from each slot in turn, coming back to Replace slots until their stages run out. *Consecutive* finishes a slot completely before moving to the next. When every slot is done, the last step hides the weapon (if it was visible and the option is on).
 - **Outfit change mid-session:** if a slot changes that Stripher did not change (for example a gearset swap on slots that were still on), that becomes the new baseline and stripping restarts. Sensitivity sets how many slots must change at once.
 - **Redress options:** manual always; optionally after N seconds out of combat; optionally when you die (which covers wipes).
-- **Safety:** unloading or disabling the plugin redresses you. If the game crashed mid-session, the next login releases Stripher's leftover lock and Penumbra settings and tells you in chat; Glamourer's own revert button then cleans up the look.
+- **Safety:** unloading or disabling the plugin redresses you. If the game crashed mid-session, the next login removes Stripher's leftover Penumbra settings (and any lock left by 0.1.6 or older) and tells you in chat; Glamourer's own revert button then cleans up the look.
 
 ---
 
