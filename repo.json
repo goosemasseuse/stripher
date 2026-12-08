@@ -1,0 +1,28 @@
+[
+  {
+    "Author": "Foxxy (goosemasseuse)",
+    "Name": "Stripher",
+    "InternalName": "Stripher",
+    "AssemblyVersion": "0.1.5.0",
+    "Description": "Stripher empties or replaces your Glamourer gear slots one at a time as you take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for \"damaged clothing\" mod stages).",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/goosemasseuse/stripher",
+    "Tags": [
+      "glamourer",
+      "roleplay",
+      "appearance"
+    ],
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "Punchline": "Auto strip as you \"take damage\" to your Glamourer outfit in combat.",
+    "AcceptsFeedback": true,
+    "DownloadLinkInstall": "https://github.com/goosemasseuse/stripher/releases/download/v0.1.5/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/goosemasseuse/stripher/releases/download/v0.1.5/latest.zip",
+    "DownloadLinkTesting": "https://github.com/goosemasseuse/stripher/releases/download/v0.1.5/latest.zip",
+    "IconUrl": "https://raw.githubusercontent.com/goosemasseuse/stripher/main/images/icon.png",
+    "LastUpdate": 1796694941
+  }
+]
