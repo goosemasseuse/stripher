@@ -33,7 +33,7 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 | Checklist item | Finding | Source |
 |---|---|---|
 | Collection of the player | `Penumbra.GetCollectionForObject.V5(objectIndex)` returns `(valid, individualSet, (id, name))`. The `…Player` variants used below resolve it themselves. | `Penumbra.Api/IpcSubscribers/Collection.cs` |
-| Enable/disable a mod (Kind B), set options (Kind C) | Permanent: `TrySetMod` / `TrySetModSettings`. **Stripher uses temporary settings instead**: `Penumbra.SetTemporaryModSettingsPlayer.V5(objectIndex, modDir, modName, (inherit, enabled, priority, options), source, key)`. Groups you leave out reset to default, so Stripher first reads the effective settings with `Penumbra.GetCurrentModSettingsWithTemp` and passes them all back. Redress: `Penumbra.RemoveAllTemporaryModSettingsPlayer.V5(objectIndex, key)`. | `Penumbra.Api/Api/Temporary.cs`, `Penumbra/Api/Api/TemporaryApi.cs`, `ModSettingsApi.cs` |
+| Enable/disable a mod ("Penumbra mod on/off" stage type), set options ("Penumbra mod option" stage type) | Permanent: `TrySetMod` / `TrySetModSettings`. **Stripher uses temporary settings instead**: `Penumbra.SetTemporaryModSettingsPlayer.V5(objectIndex, modDir, modName, (inherit, enabled, priority, options), source, key)`. Groups you leave out reset to default, so Stripher first reads the effective settings with `Penumbra.GetCurrentModSettingsWithTemp` and passes them all back. Redress: `Penumbra.RemoveAllTemporaryModSettingsPlayer.V5(objectIndex, key)`. | `Penumbra.Api/Api/Temporary.cs`, `Penumbra/Api/Api/TemporaryApi.cs`, `ModSettingsApi.cs` |
 | Redraw | `Penumbra.RedrawObject.V5(objectIndex, RedrawType.Redraw = 0)`. | `Penumbra.Api/IpcSubscribers/Redraw.cs` |
 | Mod list / option groups for the UI | `Penumbra.GetModList` (dir → name), `Penumbra.GetAvailableModSettings.V5` (group → options, type). | `IpcSubscribers/Mods.cs`, `ModSettings.cs` |
 
@@ -44,7 +44,19 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 | Slot enumeration | `ApiEquipSlot`: Head 3, Body 4, Hands 5, Legs 7, Feet 8, Ears 9, Neck 10, Wrists 11, RFinger 12, LFinger 14 (plus MainHand 1, OffHand 2). All 10 managed slots map 1:1. Weapon visibility is the separate meta flag above. |
 | Dalamud services | `IObjectTable.LocalPlayer`, `ICharacter.CurrentHp/MaxHp`, `ICondition[ConditionFlag.InCombat / Unconscious / BetweenAreas / BetweenAreas51]`, `IClientState.TerritoryType / IsPvP / Logout`, `IFramework.Update`, `IDataManager` sheets (TerritoryType, ContentFinderCondition, Item, Stain, EquipSlotCategory) all confirmed in Dalamud API 15 source. |
 
+## Glamourer automation (strip template links)
+
+| Checklist item | Finding |
+|---|---|
+| Automation IPC | None. `Glamourer.Api/IpcSubscribers` only has Designs, Items, PluginState and State; nothing lists automation sets or says which is enabled. |
+| Where automation is saved | `pluginConfigs/Glamourer/automation.json` (`Glamourer/Services/FilenameService.cs`, `AutomationFile = Path.Combine(pi.ConfigDirectory.FullName, "automation.json")`). Stripher only reads it. |
+| File format | `{ "Version": 1, "Data": [ set, ... ] }`. Each set has `Name`, `Identifier`, optional `Enabled`, `Priority`, `SecondaryIdentifiers` (`Glamourer/Automation/AutoDesignSet.cs`, `Serialize`; `AutoDesignManager.cs`, `LoadV1`). A player identifier is `{ "Type": "Player", "PlayerName": ..., "HomeWorld": ... }` (`Penumbra.GameData/Actors/ActorIdentifierJson.cs`); HomeWorld 65535 means any world (`WorldId.AnyWorld`). |
+| Which set is in effect | `AutoDesignManager.UpdateEnabled`: enabled sets by primary identifier (first one wins), then secondary identifiers by descending priority. Stripher does the same for your character's name and home world. |
+| Dye list | The `Stain` sheet, filtered to `Color != 0` with a name, like `Penumbra.GameData/DataContainers/DictStain.cs`. Colors use the same RGB-to-ImGui swap as `Penumbra.GameData/Structs/Stain.cs` (`SeColorToRgba`). The dropdown copies the look of `Glamourer/Gui/Equipment/GlamourerColorCombo.cs`. |
+
 ## Not verifiable from source (needs an in-game test)
+
+- That Stripher picks up an automation switch within a few seconds (it depends on when Glamourer saves `automation.json`).
 
 - What the game's own "weapon visible" toggle hides while a weapon is **drawn** in combat.
 - ContentType row ids (2 dungeons, 4 trials, 5 raids, 6 PvP, 21 deep dungeons, 28 ultimate) are game data. The settings window shows the detected category so it can be checked.

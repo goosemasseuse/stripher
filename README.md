@@ -7,7 +7,7 @@
 Stripher empties or replaces your Glamourer gear slots one at a time as **you** take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for "damaged clothing" mod stages). Sync plugins (Mare and similar) pick it up from Glamourer and Penumbra like any other appearance change.
 
 - **Requires:** XIVLauncher + Dalamud (API 15), **Glamourer**.
-- **Optional:** **Penumbra**, only for "damaged mod" stages (kinds B and C).
+- **Optional:** **Penumbra**, only for "damaged mod" stages (the two Penumbra stage types).
 
 ---
 
@@ -66,12 +66,17 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 - **Session start:** your first qualifying damage. At that moment Stripher snapshots your Glamourer appearance as the **baseline** that redress restores.
 - **Staying stripped:** Stripher's changes are manual Glamourer changes, so redraws and automation reapplies leave them alone. If something does put clothes you lost back on (a job or gearset change back to the same gear, a zone change with Glamourer's "revert manual changes" option, an automation edit), Stripher takes them off again. You can turn this off in Advanced. To dress on purpose, use `/stripher redress`.
 - **Mare and Lightless:** your appearance is never locked, so sync plugins read your stripped look and other players see it.
+- **Strip templates:** the **Strip Order** tab holds a list of templates on the left, like Glamourer's Designs tab. Each template is a saved strip order: slot order, locks, Strip or Replace with all its stages, "randomize order" and "hide weapon". Threshold, content types and redress settings are shared by all templates.
+  - The template in use is shown in green. Select another and click **Use this template**, or double-click it in the list. Buttons under the list create, duplicate, move and delete templates (hold **Ctrl** to delete).
+  - **Glamourer automation links:** link a template to one or more Glamourer automation sets. When one of them becomes the enabled set for your character (including when you log in), Stripher switches to that template and says so in chat. If several templates link the same set, the highest one in the list wins. A template you pick by hand stays until your enabled set changes again. You can turn automatic switching off in the links section.
+  - A switch during a fight takes effect from the next fight; the fight in progress keeps its template.
+  - Settings from 0.1.7 and older become a template called "Default".
 - **Order:** the 10 slots in the order you set (up and down arrows). Lock a slot to leave it alone. Slots already empty at the start are skipped.
 - **Strip or Replace:** Strip empties the slot ("Nothing" by default, which shows your body / nude mod; "Smallclothes (NPC)" is available in Advanced). Replace runs a list of stages, **once each**, then either stays at the last stage or, with "Strip after the last stage", ends empty.
-  - **A, item swap:** a different game item (+ dyes). Search by name in the editor.
-  - **B, mod on/off:** disable some Penumbra mods and enable others.
-  - **C, mod option:** set one option group of one Penumbra mod (for example Pristine, then Torn, then Shredded). The mod is enabled too.
-  - B and C use Penumbra's **temporary** settings with Stripher's key: your saved Penumbra setup is never edited, and redress removes them all at once and redraws you. The change applies to the collection your character uses, so anyone else using that same collection sees it too.
+  - **Glamourer item swap:** a different game item, with dyes. Search by name in the editor, and pick dyes from color dropdowns like Glamourer's (search by name; only the dye channels the item has are shown).
+  - **Penumbra mod on/off:** disable some Penumbra mods and enable others.
+  - **Penumbra mod option:** set one option group of one Penumbra mod (for example Pristine, then Torn, then Shredded). The mod is enabled too.
+  - The two Penumbra types use Penumbra's **temporary** settings with Stripher's key: your saved Penumbra setup is never edited, and redress removes them all at once and redraws you. The change applies to the collection your character uses, so anyone else using that same collection sees it too.
 - **Sequencing:** *Interleaved* (default) takes one step from each slot in turn, coming back to Replace slots until their stages run out. *Consecutive* finishes a slot completely before moving to the next. When every slot is done, the last step hides the weapon (if it was visible and the option is on).
 - **Outfit change mid-session:** if a slot changes that Stripher did not change (for example a gearset swap on slots that were still on), that becomes the new baseline and stripping restarts. Sensitivity sets how many slots must change at once.
 - **Redress options:** manual always; optionally after N seconds out of combat; optionally when you die (which covers wipes).
@@ -86,6 +91,8 @@ After that, try an easy dungeon (for example Sastasha) with **Dungeons** ticked 
 - HP drops in the same frame that your max HP changes (level sync, some buffs) are not counted.
 - The slot reorder uses up and down arrows rather than drag and drop.
 - After redress, slots that came from a Glamourer design are put back as manual Glamourer changes. Slots that were your normal game gear go back to following your game gear.
+- Glamourer has no plugin API for automation, so automation links work by reading Glamourer's own save file (`pluginConfigs\Glamourer\automation.json`), read-only. Glamourer saves that file a moment after you change a set, so a switch can take a few seconds. If a future Glamourer changes the file's format, automatic switching stops working, but choosing templates by hand still works. Links are by automation set **name**, so renaming a set in Glamourer breaks its link.
+- Advanced dyes (Glamourer's per-row color editing) are not available for item swap stages yet.
 - Mod stages need the mod's **folder name** as Penumbra knows it. The editor gives you a list to pick from, so you don't need to type it.
 
 ---

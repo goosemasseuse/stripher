@@ -102,6 +102,10 @@ public sealed class StripController : IDisposable
     public bool SessionComplete
         => _session?.Complete ?? false;
 
+    /// <summary> The template the running session uses (it keeps it until the session ends). </summary>
+    public string? SessionTemplateName
+        => _session?.Template.Name;
+
     // ---------------------------------------------------------------- commands
 
     public void CommandRedress()
@@ -283,8 +287,11 @@ public sealed class StripController : IDisposable
         return true;
     }
 
-    private void StartSessionWithBaseline(AppearanceSnapshot baseline, uint maxHp)
+    /// <param name="template"> The strip template to use. A new session takes the active one; a re-baseline keeps the session's own,
+    /// so a template switch mid-fight only takes effect from the next fight. </param>
+    private void StartSessionWithBaseline(AppearanceSnapshot baseline, uint maxHp, StripTemplate? template = null)
     {
+        template ??= _config.ActiveTemplate;
         var baseThreshold = _config.ThresholdMode == ThresholdMode.PercentOfMaxHp
             ? maxHp * _config.ThresholdPercent / 100.0
             : _config.ThresholdStaticHp;
@@ -294,17 +301,18 @@ public sealed class StripController : IDisposable
             Baseline      = baseline,
             Expected      = baseline.Clone(),
             BaseThreshold = Math.Max(1, baseThreshold),
-            Slots         = BuildSlotQueues(baseline),
-            WeaponDone    = !_config.HideWeaponAtEnd || !baseline.WeaponVisible,
+            Template      = template,
+            Slots         = BuildSlotQueues(baseline, template),
+            WeaponDone    = !template.HideWeaponAtEnd || !baseline.WeaponVisible,
         };
         _session.Threshold = NextThreshold(_session.BaseThreshold);
-        _log.Information($"Session started in {_content.Current}; threshold {_session.Threshold:F0} HP.");
+        _log.Information($"Session started in {_content.Current} with template '{template.Name}'; threshold {_session.Threshold:F0} HP.");
     }
 
-    private List<SlotRuntime> BuildSlotQueues(AppearanceSnapshot baseline)
+    private List<SlotRuntime> BuildSlotQueues(AppearanceSnapshot baseline, StripTemplate template)
     {
-        var configs = _config.Slots.Where(s => !s.Locked).ToList();
-        if (_config.RandomizeOrder)
+        var configs = template.Slots.Where(s => !s.Locked).ToList();
+        if (template.RandomizeOrder)
             configs = configs.OrderBy(_ => _random.Next()).ToList();
 
         var ret = new List<SlotRuntime>();
@@ -446,15 +454,15 @@ public sealed class StripController : IDisposable
             return;
 
         var stage = slot.Stages[stageIndex];
-        switch (stage.Kind)
+        switch (stage.Type)
         {
-            case StageKind.ItemSwap:
+            case StageType.ItemSwap:
             {
                 var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, WriteFlags);
                 Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
                 break;
             }
-            case StageKind.ModToggle:
+            case StageType.ModToggle:
             {
                 var changed = false;
                 foreach (var mod in stage.DisableMods.Where(m => m.Length > 0))
@@ -465,7 +473,7 @@ public sealed class StripController : IDisposable
                     _penumbra.Redraw(objectIndex);
                 break;
             }
-            case StageKind.ModOption:
+            case StageType.ModOption:
             {
                 if (stage.OptionMod.Length > 0 && stage.OptionGroup.Length > 0
                  && SetModTemporary(objectIndex, s, stage.OptionMod, enabled: true, stage.OptionGroup, stage.OptionValues))
@@ -666,7 +674,7 @@ public sealed class StripController : IDisposable
                     newBaseline.Slots[key] = v;
 
             Redress("new outfit detected", silent: true, newBaseline);
-            StartSessionWithBaseline(newBaseline, maxHp);
+            StartSessionWithBaseline(newBaseline, maxHp, s.Template);
             Print("New outfit detected: it is the new baseline, stripping starts over.");
             return;
         }
@@ -789,6 +797,7 @@ public sealed class StripController : IDisposable
         public double Accumulator;
         public int PendingSteps;
         public DateTime LastStepAt = DateTime.MinValue;
+        public required StripTemplate Template;
         public required List<SlotRuntime> Slots;
         public int RoundRobin;
         public bool WeaponDone;

@@ -28,6 +28,7 @@ public sealed class Plugin : IDalamudPlugin
     public PenumbraIpc Penumbra { get; }
     public ContentClassifier Content { get; }
     public StripController Controller { get; }
+    public GlamourerAutomationWatcher Automation { get; }
 
     public readonly WindowSystem WindowSystem = new("Stripher");
     private ConfigWindow ConfigWindow { get; }
@@ -41,6 +42,8 @@ public sealed class Plugin : IDalamudPlugin
         Penumbra   = new PenumbraIpc(PluginInterface);
         Content    = new ContentClassifier(DataManager, ClientState);
         Controller = new StripController(Configuration, Glamourer, Penumbra, Content, Framework, ObjectTable, Condition, ClientState, ChatGui, Log);
+
+        Automation = new GlamourerAutomationWatcher(Configuration, PluginInterface, Framework, ObjectTable, ChatGui, Log, () => Controller.SessionActive);
 
         ConfigWindow = new ConfigWindow(this, DataManager);
         WindowSystem.AddWindow(ConfigWindow);
@@ -67,6 +70,7 @@ public sealed class Plugin : IDalamudPlugin
         CommandManager.RemoveHandler(CommandName);
 
         WindowSystem.RemoveAllWindows();
+        Automation.Dispose();
         ConfigWindow.Dispose();
 
         // Redresses if a session is active, so unloading the plugin never leaves you stripped.

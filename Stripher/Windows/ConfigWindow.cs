@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Components;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
@@ -24,12 +26,21 @@ public sealed class ConfigWindow : Window, IDisposable
     private readonly Configuration _config;
     private readonly IDataManager _data;
 
-    // Item search state for Kind A stages.
+    // Item search state for Glamourer item swap stages.
     private List<(uint Id, string Name, EquipSlotCategory Category)>? _equipItems;
     // Item search text per stage, so each stage's search box is independent.
     private readonly Dictionary<ReplaceStage, string> _itemSearch = new(ReferenceEqualityComparer.Instance);
     private Dictionary<string, string> _modList = [];
     private DateTime _modListFetched = DateTime.MinValue;
+
+    // The template shown in the Strip Order editor. Not necessarily the one in use.
+    private Guid _selectedTemplateId;
+
+    // Dye dropdown: all dyes from the game's Stain sheet, and the dropdown's search text.
+    private List<StainEntry>? _stains;
+    private string _stainFilter = string.Empty;
+
+    private readonly record struct StainEntry(byte Id, string Name, uint Color, bool DarkText);
 
     public ConfigWindow(Plugin plugin, IDataManager data)
         : base("Stripher###StripherConfig")
@@ -39,7 +50,7 @@ public sealed class ConfigWindow : Window, IDisposable
         _data   = data;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(520, 420),
+            MinimumSize = new Vector2(760, 460),
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
     }
@@ -92,6 +103,9 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextColored(Green, "Armed.");
 
         ImGui.SameLine();
+        ImGui.TextUnformatted($"  Template: {_config.ActiveTemplate.Name}");
+
+        ImGui.SameLine();
         var category = _plugin.Content.Current;
         ImGui.TextUnformatted($"  Here: {category}{(_config.IsContentEnabled(category) ? string.Empty : " (off)")}");
         if (ImGui.IsItemHovered())
@@ -108,7 +122,7 @@ public sealed class ConfigWindow : Window, IDisposable
         if (c.SessionActive)
         {
             ImGui.TextUnformatted(
-                $"Session: {c.Accumulated:F0} / {c.CurrentThreshold:F0} HP, {c.StepsTaken} step(s) done{(c.PendingSteps > 0 ? $", {c.PendingSteps} queued" : string.Empty)}{(c.SessionComplete ? ", fully stripped" : string.Empty)}");
+                $"Session ({c.SessionTemplateName}): {c.Accumulated:F0} / {c.CurrentThreshold:F0} HP, {c.StepsTaken} step(s) done{(c.PendingSteps > 0 ? $", {c.PendingSteps} queued" : string.Empty)}{(c.SessionComplete ? ", fully stripped" : string.Empty)}");
             if (ImGui.Button("Redress now"))
                 c.CommandRedress();
             ImGui.SameLine();
@@ -244,28 +258,184 @@ public sealed class ConfigWindow : Window, IDisposable
 
     private void DrawStripOrder()
     {
-        var changed = false;
-
-        var random = _config.RandomizeOrder;
-        if (ImGui.Checkbox("Randomize order at session start", ref random))
+        var selected = _config.Templates.FirstOrDefault(t => t.Id == _selectedTemplateId);
+        if (selected == null)
         {
-            _config.RandomizeOrder = random;
-            changed                = true;
+            selected            = _config.ActiveTemplate;
+            _selectedTemplateId = selected.Id;
         }
 
-        var weapon = _config.HideWeaponAtEnd;
+        var changed = false;
+
+        // Same layout as Glamourer's Designs and Automation tabs: a list on the left, the selected entry on the right.
+        if (ImGui.BeginChild("##templateSelector", new Vector2(200 * ImGuiHelpers.GlobalScale, 0), true))
+            changed |= DrawTemplateSelector(ref selected);
+        ImGui.EndChild();
+
+        ImGui.SameLine();
+        if (ImGui.BeginChild("##templatePanel", Vector2.Zero, false))
+            changed |= DrawTemplatePanel(selected);
+        ImGui.EndChild();
+
+        if (changed)
+            _config.Save();
+    }
+
+    private bool DrawTemplateSelector(ref StripTemplate selected)
+    {
+        var changed = false;
+        var buttons = ImGui.GetFrameHeightWithSpacing();
+
+        if (ImGui.BeginChild("##templateList", new Vector2(0, -buttons), false))
+        {
+            foreach (var t in _config.Templates)
+            {
+                var active = t.Id == _config.ActiveTemplateId;
+                if (active)
+                    ImGui.PushStyleColor(ImGuiCol.Text, Green);
+                if (ImGui.Selectable($"{t.Name}##{t.Id}", t.Id == selected.Id))
+                {
+                    _selectedTemplateId = t.Id;
+                    selected            = t;
+                }
+
+                if (active)
+                    ImGui.PopStyleColor();
+
+                if (ImGui.IsItemHovered())
+                {
+                    if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+                        changed |= Activate(t);
+                    var links = t.LinkedAutomations.Count == 0 ? string.Empty : $"\nLinked to: {string.Join(", ", t.LinkedAutomations)}";
+                    ImGui.SetTooltip((active ? "In use." : "Not in use. Double-click to use it.") + links);
+                }
+            }
+        }
+
+        ImGui.EndChild();
+
+        if (ImGuiComponents.IconButton("##newTemplate", FontAwesomeIcon.Plus))
+        {
+            var t = new StripTemplate { Name = UniqueName("New template") };
+            _config.Templates.Add(t);
+            _selectedTemplateId = t.Id;
+            selected            = t;
+            changed             = true;
+        }
+
+        Tooltip("Create a new template with the default strip order.");
+
+        ImGui.SameLine();
+        if (ImGuiComponents.IconButton("##copyTemplate", FontAwesomeIcon.Clone))
+        {
+            var t = selected.Duplicate(UniqueName($"{selected.Name} (copy)"));
+            _config.Templates.Insert(_config.Templates.IndexOf(selected) + 1, t);
+            _selectedTemplateId = t.Id;
+            selected            = t;
+            changed             = true;
+        }
+
+        Tooltip("Duplicate the selected template (without its automation links).");
+
+        var index = _config.Templates.IndexOf(selected);
+        ImGui.SameLine();
+        ImGui.BeginDisabled(index <= 0);
+        if (ImGuiComponents.IconButton("##templateUp", FontAwesomeIcon.ArrowUp))
+        {
+            (_config.Templates[index - 1], _config.Templates[index]) = (_config.Templates[index], _config.Templates[index - 1]);
+            changed = true;
+        }
+
+        ImGui.EndDisabled();
+        Tooltip("Move up. When several templates are linked to the same automation set, the highest one is used.");
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(index < 0 || index >= _config.Templates.Count - 1);
+        if (ImGuiComponents.IconButton("##templateDown", FontAwesomeIcon.ArrowDown))
+        {
+            (_config.Templates[index + 1], _config.Templates[index]) = (_config.Templates[index], _config.Templates[index + 1]);
+            changed = true;
+        }
+
+        ImGui.EndDisabled();
+        Tooltip("Move down.");
+
+        // Like Glamourer, deleting needs Ctrl held down so it can't happen by accident.
+        ImGui.SameLine();
+        var canDelete = _config.Templates.Count > 1 && ImGui.GetIO().KeyCtrl;
+        ImGui.BeginDisabled(!canDelete);
+        if (ImGuiComponents.IconButton("##deleteTemplate", FontAwesomeIcon.Trash))
+        {
+            _config.Templates.Remove(selected);
+            if (selected.Id == _config.ActiveTemplateId)
+                _config.ActiveTemplateId = _config.Templates[0].Id;
+            selected            = _config.Templates[Math.Clamp(index, 0, _config.Templates.Count - 1)];
+            _selectedTemplateId = selected.Id;
+            changed             = true;
+        }
+
+        ImGui.EndDisabled();
+        Tooltip(_config.Templates.Count > 1
+            ? "Delete the selected template. Hold Ctrl while clicking."
+            : "You need at least one template.");
+
+        return changed;
+    }
+
+    private bool DrawTemplatePanel(StripTemplate t)
+    {
+        var changed = false;
+
+        var name = t.Name;
+        ImGui.SetNextItemWidth(250 * ImGuiHelpers.GlobalScale);
+        if (ImGui.InputText("Template name", ref name, 64))
+        {
+            t.Name  = name;
+            changed = true;
+        }
+
+        if (t.Id == _config.ActiveTemplateId)
+        {
+            ImGui.TextColored(Green, "In use.");
+            if (_plugin.Controller.SessionActive && _plugin.Controller.SessionTemplateName != t.Name)
+            {
+                ImGui.SameLine();
+                ImGui.TextDisabled("The fight in progress keeps its own template; this one takes over from the next fight.");
+            }
+        }
+        else
+        {
+            if (ImGui.Button("Use this template"))
+                changed |= Activate(t);
+            ImGui.SameLine();
+            ImGui.TextDisabled("Not in use.");
+        }
+
+        if (ImGui.CollapsingHeader($"Glamourer automation links ({t.LinkedAutomations.Count})###links"))
+            changed |= DrawAutomationLinks(t);
+
+        ImGui.Separator();
+
+        var random = t.RandomizeOrder;
+        if (ImGui.Checkbox("Randomize order at session start", ref random))
+        {
+            t.RandomizeOrder = random;
+            changed          = true;
+        }
+
+        var weapon = t.HideWeaponAtEnd;
         if (ImGui.Checkbox("Hide weapon as the very last step", ref weapon))
         {
-            _config.HideWeaponAtEnd = weapon;
-            changed                 = true;
+            t.HideWeaponAtEnd = weapon;
+            changed           = true;
         }
 
         Help("Uses the game's own 'weapon visible' toggle through Glamourer. The weapon stays equipped.");
 
         if (ImGui.Button("Reset to default order"))
         {
-            _config.Slots = ManagedSlotExtensions.DefaultOrder
-                .Select(s => _config.Slots.First(c => c.Slot == s))
+            t.Slots = ManagedSlotExtensions.DefaultOrder
+                .Select(s => t.Slots.First(c => c.Slot == s))
                 .ToList();
             changed = true;
         }
@@ -283,21 +453,21 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextDisabled("Lock");
         Help("A locked slot is never taken off or changed. Example: lock Neck and Wrists to keep your jewelry on while everything else comes off.");
 
-        for (var i = 0; i < _config.Slots.Count; ++i)
+        for (var i = 0; i < t.Slots.Count; ++i)
         {
-            var slot = _config.Slots[i];
+            var slot = t.Slots[i];
             ImGui.PushID(i);
 
             if (ImGui.ArrowButton("##up", ImGuiDir.Up) && i > 0)
             {
-                (_config.Slots[i - 1], _config.Slots[i]) = (_config.Slots[i], _config.Slots[i - 1]);
+                (t.Slots[i - 1], t.Slots[i]) = (t.Slots[i], t.Slots[i - 1]);
                 changed = true;
             }
 
             ImGui.SameLine();
-            if (ImGui.ArrowButton("##down", ImGuiDir.Down) && i < _config.Slots.Count - 1)
+            if (ImGui.ArrowButton("##down", ImGuiDir.Down) && i < t.Slots.Count - 1)
             {
-                (_config.Slots[i + 1], _config.Slots[i]) = (_config.Slots[i], _config.Slots[i + 1]);
+                (t.Slots[i + 1], t.Slots[i]) = (t.Slots[i], t.Slots[i + 1]);
                 changed = true;
             }
 
@@ -328,8 +498,101 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.PopID();
         }
 
-        if (changed)
-            _config.Save();
+        return changed;
+    }
+
+    private bool DrawAutomationLinks(StripTemplate t)
+    {
+        var changed = false;
+        var watcher = _plugin.Automation;
+
+        ImGui.TextWrapped("Use this template automatically whenever one of these Glamourer automation sets becomes the enabled set "
+          + "for your character. Picking a template by hand still works; it stays until your enabled set changes again.");
+
+        var follow = _config.FollowGlamourerAutomation;
+        if (ImGui.Checkbox("Switch templates when my Glamourer automation changes", ref follow))
+        {
+            _config.FollowGlamourerAutomation = follow;
+            changed                           = true;
+            if (follow)
+                watcher.Reevaluate();
+        }
+
+        Help("Applies to all templates. Turn it off to only ever pick templates by hand.");
+
+        if (!watcher.FileReadable)
+        {
+            ImGui.TextColored(Yellow, "Couldn't read Glamourer's automation sets. Is Glamourer installed, with at least one automation set?");
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip($"Looked for {watcher.FilePath}");
+        }
+        else
+        {
+            ImGui.TextUnformatted($"Enabled for you right now: {watcher.EnabledSetName ?? "none"}");
+        }
+
+        for (var i = 0; i < t.LinkedAutomations.Count; ++i)
+        {
+            ImGui.PushID($"link{i}");
+            if (ImGui.SmallButton("x"))
+            {
+                t.LinkedAutomations.RemoveAt(i);
+                changed = true;
+                ImGui.PopID();
+                break;
+            }
+
+            ImGui.SameLine();
+            var linked = t.LinkedAutomations[i];
+            ImGui.TextUnformatted(linked);
+            if (watcher.FileReadable && !watcher.SetNames.Contains(linked))
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(Yellow, "(not found in Glamourer)");
+            }
+
+            ImGui.PopID();
+        }
+
+        var available = watcher.SetNames.Where(n => !t.LinkedAutomations.Contains(n)).ToList();
+        ImGui.SetNextItemWidth(250 * ImGuiHelpers.GlobalScale);
+        ImGui.BeginDisabled(available.Count == 0);
+        if (ImGui.BeginCombo("##addLink", available.Count == 0 ? "No more automation sets" : "Link an automation set...", ImGuiComboFlags.HeightLarge))
+        {
+            foreach (var set in available)
+            {
+                var other = _config.Templates.FirstOrDefault(o => o != t && o.LinkedAutomations.Contains(set));
+                if (ImGui.Selectable(other == null ? set : $"{set}  (also linked to {other.Name})"))
+                {
+                    t.LinkedAutomations.Add(set);
+                    changed = true;
+                    watcher.Reevaluate();
+                }
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.EndDisabled();
+        ImGui.Spacing();
+        return changed;
+    }
+
+    private bool Activate(StripTemplate t)
+    {
+        if (_config.ActiveTemplateId == t.Id)
+            return false;
+
+        _config.ActiveTemplateId = t.Id;
+        return true;
+    }
+
+    private string UniqueName(string baseName)
+    {
+        var name = baseName;
+        for (var n = 2; _config.Templates.Any(t => t.Name == name); ++n)
+            name = $"{baseName} {n}";
+        return name;
     }
 
     private bool DrawReplaceEditor(SlotConfig slot)
@@ -355,11 +618,11 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextUnformatted($"Stage {s + 1}");
             ImGui.SameLine();
             ImGui.SetNextItemWidth(220);
-            changed |= EnumCombo("##kind", stage.Kind, v => stage.Kind = v, v => v switch
+            changed |= EnumCombo("##type", stage.Type, v => stage.Type = v, v => v switch
             {
-                StageKind.ItemSwap  => "A: Glamourer item swap",
-                StageKind.ModToggle => "B: Penumbra mod on/off",
-                StageKind.ModOption => "C: Penumbra mod option",
+                StageType.ItemSwap  => "Glamourer item swap",
+                StageType.ModToggle => "Penumbra mod on/off",
+                StageType.ModOption => "Penumbra mod option",
                 _                   => v.ToString(),
             });
             ImGui.SameLine();
@@ -371,11 +634,11 @@ public sealed class ConfigWindow : Window, IDisposable
                 break;
             }
 
-            changed |= stage.Kind switch
+            changed |= stage.Type switch
             {
-                StageKind.ItemSwap  => DrawItemStage(slot.Slot, stage),
-                StageKind.ModToggle => DrawModToggleStage(stage),
-                StageKind.ModOption => DrawModOptionStage(stage),
+                StageType.ItemSwap  => DrawItemStage(slot.Slot, stage),
+                StageType.ModToggle => DrawModToggleStage(stage),
+                StageType.ModOption => DrawModOptionStage(stage),
                 _                   => false,
             };
             ImGui.PopID();
@@ -440,24 +703,33 @@ public sealed class ConfigWindow : Window, IDisposable
                 ImGui.EndChild();
         }
 
-        int s1 = stage.Stain1, s2 = stage.Stain2;
-        ImGui.SetNextItemWidth(100);
-        if (ImGui.InputInt("Dye 1 (stain id)", ref s1))
+        // Like Glamourer's equipment panel: one dropdown per dye channel the item has.
+        var dyeCount = DyeCount(stage.ItemId);
+        if (dyeCount == 0)
         {
-            stage.Stain1 = (byte)Math.Clamp(s1, 0, 255);
+            ImGui.TextDisabled("This item can't be dyed.");
+            return changed;
+        }
+
+        var width = 150 * ImGuiHelpers.GlobalScale;
+        var s1    = stage.Stain1;
+        if (StainCombo("Dye 1", ref s1, width))
+        {
+            stage.Stain1 = s1;
             changed      = true;
         }
 
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(100);
-        if (ImGui.InputInt("Dye 2", ref s2))
+        if (dyeCount > 1)
         {
-            stage.Stain2 = (byte)Math.Clamp(s2, 0, 255);
-            changed      = true;
+            ImGui.SameLine();
+            var s2 = stage.Stain2;
+            if (StainCombo("Dye 2", ref s2, width))
+            {
+                stage.Stain2 = s2;
+                changed      = true;
+            }
         }
 
-        ImGui.SameLine();
-        ImGui.TextDisabled($"{StainName(stage.Stain1)} / {StainName(stage.Stain2)}");
         return changed;
     }
 
@@ -715,6 +987,12 @@ public sealed class ConfigWindow : Window, IDisposable
         return changed;
     }
 
+    private static void Tooltip(string text)
+    {
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(text);
+    }
+
     private static void Help(string text)
     {
         ImGui.SameLine();
@@ -752,6 +1030,102 @@ public sealed class ConfigWindow : Window, IDisposable
     private string ItemName(ulong id)
         => id is > 0 and < uint.MaxValue && _data.GetExcelSheet<Item>().TryGetRow((uint)id, out var row) ? row.Name.ExtractText() : string.Empty;
 
-    private string StainName(byte id)
-        => id == 0 ? "no dye" : _data.GetExcelSheet<Stain>().TryGetRow(id, out var row) ? row.Name.ExtractText() : $"#{id}";
+    /// <summary> How many dye channels an item has (0, 1 or 2). Unknown items (no item chosen yet) get both dropdowns. </summary>
+    private int DyeCount(ulong itemId)
+        => itemId is > 0 and < uint.MaxValue && _data.GetExcelSheet<Item>().TryGetRow((uint)itemId, out var row) ? row.DyeCount : 2;
+
+    // ------------------------------------------------------------------ dye dropdown
+
+    /// <summary>
+    /// A dye dropdown modelled on Glamourer's (Glamourer/Gui/Equipment/GlamourerColorCombo.cs): the closed box is filled with the
+    /// chosen dye's color, and the open list has a search box and one colored button per dye, with "None" first.
+    /// </summary>
+    private bool StainCombo(string label, ref byte stain, float width)
+    {
+        var stains  = Stains();
+        var id      = stain;
+        var current = stains.FirstOrDefault(s => s.Id == id);
+        var known   = current.Id != 0;
+
+        var pushed = 0;
+        if (known)
+        {
+            ImGui.PushStyleColor(ImGuiCol.FrameBg, current.Color);
+            ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, current.Color);
+            ImGui.PushStyleColor(ImGuiCol.Text, current.DarkText ? 0xFF000000u : 0xFFFFFFFFu);
+            pushed = 3;
+        }
+
+        ImGui.SetNextItemWidth(width);
+        var preview = known ? current.Name : stain == 0 ? "None" : $"Unknown dye #{stain}";
+        var open    = ImGui.BeginCombo(label, preview, ImGuiComboFlags.HeightLarge);
+        ImGui.PopStyleColor(pushed);
+        if (!open)
+            return false;
+
+        if (ImGui.IsWindowAppearing())
+        {
+            _stainFilter = string.Empty;
+            ImGui.SetKeyboardFocusHere();
+        }
+
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##dyeSearch", "Search dyes...", ref _stainFilter, 64);
+
+        var changed = false;
+        if (ImGui.Selectable("None", stain == 0))
+        {
+            stain   = 0;
+            changed = true;
+        }
+
+        foreach (var entry in stains)
+        {
+            if (_stainFilter.Length > 0 && !entry.Name.Contains(_stainFilter, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            ImGui.PushStyleColor(ImGuiCol.Button, entry.Color);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, entry.Color);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, entry.Color);
+            ImGui.PushStyleColor(ImGuiCol.Text, entry.DarkText ? 0xFF000000u : 0xFFFFFFFFu);
+            var isCurrent = entry.Id == stain;
+            if (isCurrent)
+                ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 2 * ImGuiHelpers.GlobalScale);
+            if (ImGui.Button($"{entry.Name}##{entry.Id}", new Vector2(-1, 0)))
+            {
+                stain   = entry.Id;
+                changed = true;
+                ImGui.CloseCurrentPopup();
+            }
+
+            if (isCurrent)
+                ImGui.PopStyleVar();
+            ImGui.PopStyleColor(4);
+        }
+
+        ImGui.EndCombo();
+        return changed;
+    }
+
+    /// <summary> Every dye, in the game's own order (shade, then sub-order). Same filter as Penumbra.GameData's DictStain. </summary>
+    private List<StainEntry> Stains()
+        => _stains ??= _data.GetExcelSheet<Stain>()
+            .Where(s => s.Color != 0 && !s.Name.IsEmpty)
+            .OrderBy(s => s.Shade)
+            .ThenBy(s => s.SubOrder)
+            .Select(s => new StainEntry((byte)s.RowId, s.Name.ExtractText(), ToImGuiColor(s.Color), IsLight(s.Color)))
+            .ToList();
+
+    /// <summary> The sheet stores 0xRRGGBB; ImGui wants 0xAABBGGRR. Same swap as Penumbra.GameData's Stain.SeColorToRgba. </summary>
+    private static uint ToImGuiColor(uint rgb)
+        => ((rgb & 0xFF) << 16) | ((rgb >> 16) & 0xFF) | (rgb & 0xFF00) | 0xFF000000;
+
+    /// <summary> Dark text on light dyes, white text on dark ones. </summary>
+    private static bool IsLight(uint rgb)
+    {
+        var r = (rgb >> 16) & 0xFF;
+        var g = (rgb >> 8) & 0xFF;
+        var b = rgb & 0xFF;
+        return 0.299 * r + 0.587 * g + 0.114 * b > 140;
+    }
 }
