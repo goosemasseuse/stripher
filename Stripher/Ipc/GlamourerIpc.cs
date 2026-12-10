@@ -40,6 +40,7 @@ public sealed class GlamourerIpc : IDisposable
     private readonly ICallGateSubscriber<Dictionary<Guid, string>>                              _getDesignList;
     private readonly ICallGateSubscriber<object, int, uint, ulong, int>                         _applyState;
     private readonly ICallGateSubscriber<int, object?>                                          _openActorIndex;
+    private readonly ICallGateSubscriber<bool?, int, object?>                                   _openMainWindow;
     private readonly ICallGateSubscriber<nint, object?>                                         _stateChanged;
     private readonly ICallGateSubscriber<object?>                                               _initialized;
     private readonly ICallGateSubscriber<object?>                                               _disposed;
@@ -67,6 +68,8 @@ public sealed class GlamourerIpc : IDisposable
         // PluginState.cs (OpenActorIndex: Action<int>). The state is a JObject in Glamourer's design JSON format.
         _applyState     = pi.GetIpcSubscriber<object, int, uint, ulong, int>("Glamourer.ApplyState");
         _openActorIndex = pi.GetIpcSubscriber<int, object?>("Glamourer.OpenActorIndex");
+        // PluginState.cs: OpenMainWindow(bool? open, int tab). false closes the window, tab -1 (MainTabType.None) keeps the tab.
+        _openMainWindow = pi.GetIpcSubscriber<bool?, int, object?>("Glamourer.OpenMainWindow");
         // Note: Glamourer really does publish its state events under "Penumbra." labels (Glamourer.Api/IpcSubscribers/State.cs).
         _stateChanged = pi.GetIpcSubscriber<nint, object?>("Penumbra.StateChanged.V2");
         _initialized  = pi.GetIpcSubscriber<object?>("Glamourer.Initialized");
@@ -161,6 +164,20 @@ public sealed class GlamourerIpc : IDisposable
     /// <summary> Apply a state or design JObject (Glamourer/Api/StateApi.cs, ApplyState). Only parts marked "Apply" and enabled materials take effect. </summary>
     public GlamourerEc ApplyState(JObject state, int objectIndex, uint key, ulong flags)
         => (GlamourerEc)_applyState.InvokeFunc(state, objectIndex, key, flags);
+
+    /// <summary> Close Glamourer's main window. False if this Glamourer version doesn't offer it. </summary>
+    public bool CloseMainWindow()
+    {
+        try
+        {
+            _openMainWindow.InvokeAction(false, -1);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary> Open Glamourer's main window on this actor's Actors tab entry. False if this Glamourer version doesn't offer it. </summary>
     public bool OpenActor(int objectIndex)

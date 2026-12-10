@@ -3,6 +3,19 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.1.14.1
+
+### Fixed
+- **Game crash from a "Penumbra mod option" stage** (seen with a Body (Mod) stage turning on a body mod's piercing toggle). For a group where several options can be ticked, a stage replaced the group's whole selection, so every option it didn't tick was turned off. Right before the crash, the log shows the body mod's piercing, pedicure and other textures and the body's materials failing to load, which is what turning those options off would do, and the game's renderer then crashed on the missing material. Such a stage now only changes the options it names.
+- Saving or cancelling advanced dyes now also closes Glamourer's window if Stripher opened it. If Glamourer was already open, it stays open.
+- Clicking a stage's palette button again while editing its advanced dyes now cancels, instead of hiding Stripher's Advanced Dyes window behind the settings window. Opening the Advanced Dyes window brings it to the front.
+
+### Changed
+- **Penumbra mod option stages:** in a group where several options can be ticked, each option is now **Leave** (stays as it is), **On** or **Off**, instead of a tick box. Stages from 0.1.14 and older keep their ticked options as **On**, and their unticked options become **Leave**, so they no longer turn those options off. Set them to **Off** if you want that.
+- **Glamourer item swap stages** look like Glamourer's equipment panel: a searchable item dropdown (search by name or item id) replaces the Item ID box and the "Search by name" box, and the dye dropdowns have no labels. An undyed channel is an empty box, and right-clicking a dye clears it.
+- "This item can't be dyed." now reads "This item can't be dyed with standard dyes."
+- Stripher's Advanced Dyes window no longer has the "Open Glamourer on me" button or the note under the buttons. It now says in yellow which palette button to click in Glamourer: Glamourer has no plugin API to open its Advanced Dyes panel or switch it to a slot.
+
 ## 0.1.14
 
 ### New

@@ -24,6 +24,7 @@ public sealed class AdvancedDyePreview : IDisposable
     private SlotValue  _before;
     private JObject?   _dyesBefore;
     private bool       _swapped;
+    private bool       _closeGlamourer;
 
     public ReplaceStage? Stage { get; private set; }
     public ManagedSlot Slot { get; private set; }
@@ -59,7 +60,8 @@ public sealed class AdvancedDyePreview : IDisposable
     }
 
     /// <summary> Start editing. Returns why it can't, or null when it started. </summary>
-    public string? Start(ManagedSlot slot, ReplaceStage stage)
+    /// <param name="glamourerWasOpen"> Whether Glamourer's window was already open. If it wasn't, ending closes it again. </param>
+    public string? Start(ManagedSlot slot, ReplaceStage stage, bool glamourerWasOpen)
     {
         if (Active)
             End(save: false);
@@ -109,14 +111,11 @@ public sealed class AdvancedDyePreview : IDisposable
         }
 
         GlamourerOpened = _glamourer.OpenActor(idx);
+        _closeGlamourer = GlamourerOpened && !glamourerWasOpen;
         return null;
     }
 
     /// <summary> The item in that slot right now, or null if Glamourer can't say. </summary>
-    /// <summary> Open Glamourer's window on you again. </summary>
-    public bool OpenGlamourer()
-        => Active && (GlamourerOpened = _glamourer.OpenActor(_objectIndex));
-
     public SlotValue? CurrentItem()
         => Active ? CurrentItem(Slot) : null;
 
@@ -130,6 +129,11 @@ public sealed class AdvancedDyePreview : IDisposable
         var slot  = Slot;
         var saved = 0;
         Stage = null;
+
+        // Glamourer's window goes away again if Stripher opened it (its Advanced Dyes panel is part of that window).
+        if (_closeGlamourer)
+            _glamourer.CloseMainWindow();
+        _closeGlamourer = false;
         try
         {
             if (save)

@@ -28,8 +28,6 @@ public sealed class ConfigWindow : Window, IDisposable
 
     // Item search state for Glamourer item swap stages.
     private List<(uint Id, string Name, EquipSlotCategory Category)>? _equipItems;
-    // Item search text per stage, so each stage's search box is independent.
-    private readonly Dictionary<ReplaceStage, string> _itemSearch = new(ReferenceEqualityComparer.Instance);
     private Dictionary<string, string> _modList = [];
     private DateTime _modListFetched = DateTime.MinValue;
 
@@ -1118,66 +1116,11 @@ public sealed class ConfigWindow : Window, IDisposable
 
     private bool DrawItemStage(ManagedSlot slot, ReplaceStage stage)
     {
+        // Laid out like Glamourer's equipment panel (Actors tab): a searchable item dropdown, then one dye dropdown per dye
+        // channel the item has, then the advanced dyes button.
         var changed      = false;
         var smallclothes = Configuration.HasSmallclothes(slot) && stage.ItemId == Configuration.SmallclothesId(slot);
-        if (smallclothes)
-        {
-            ImGui.TextUnformatted($"Item: {SmallclothesName}");
-        }
-        else
-        {
-            ImGui.TextUnformatted($"Item: {stage.ItemId} {ItemName(stage.ItemId)}");
-
-            var id = (int)Math.Min(stage.ItemId, int.MaxValue);
-            ImGui.SetNextItemWidth(150);
-            if (ImGui.InputInt("Item ID", ref id))
-            {
-                stage.ItemId = (ulong)Math.Max(0, id);
-                changed      = true;
-            }
-        }
-
-        // Each stage keeps its own search text, and the results list is drawn right under that stage's box.
-        // (v0.1 shared one search string between all stages, which mirrored typing into every box and let a click on the
-        // first stage's results change the wrong stage.)
-        var search = _itemSearch.GetValueOrDefault(stage, string.Empty);
-        ImGui.SetNextItemWidth(250);
-        if (ImGui.InputText("Search by name", ref search, 64))
-            _itemSearch[stage] = search;
-
-        if (search.Length >= 3)
-        {
-            // Glamourer's own "Smallclothes (NPC)" item is listed first when it matches, like in Glamourer's item list. Only Head,
-            // Body, Hands, Legs and Feet have it (Glamourer/Gui/Equipment/ItemCombo.cs). It isn't in the game's Item sheet.
-            var matches = new List<(ulong Id, string Label)>();
-            if (Configuration.HasSmallclothes(slot) && SmallclothesName.Contains(search, StringComparison.OrdinalIgnoreCase))
-                matches.Add((Configuration.SmallclothesId(slot), SmallclothesName));
-            matches.AddRange(EquipItemsFor(slot)
-                .Where(i => i.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
-                .Take(30)
-                .Select(i => ((ulong)i.Id, $"{i.Name} ({i.Id})")));
-            if (matches.Count == 0)
-            {
-                ImGui.TextDisabled("No matching item for this slot.");
-            }
-            else if (ImGui.BeginChild("##results", new Vector2(350, Math.Min(matches.Count, 8) * ImGui.GetTextLineHeightWithSpacing() + 8), true))
-            {
-                foreach (var (itemId, label) in matches)
-                {
-                    if (ImGui.Selectable($"{label}##{itemId}", stage.ItemId == itemId))
-                    {
-                        stage.ItemId = itemId;
-                        if (itemId == Configuration.SmallclothesId(slot))
-                            (stage.Stain1, stage.Stain2) = ((byte)0, (byte)0);
-                        _itemSearch.Remove(stage);
-                        changed = true;
-                    }
-                }
-            }
-
-            if (matches.Count > 0)
-                ImGui.EndChild();
-        }
+        changed |= ItemCombo(slot, stage);
 
         if (smallclothes)
         {
@@ -1186,18 +1129,17 @@ public sealed class ConfigWindow : Window, IDisposable
             return changed;
         }
 
-        // Like Glamourer's equipment panel: one dropdown per dye channel the item has, then the advanced dyes button.
         var dyeCount = DyeCount(stage.ItemId);
         if (dyeCount == 0)
         {
-            ImGui.TextDisabled("This item can't be dyed.");
+            ImGui.TextDisabled("This item can't be dyed with standard dyes.");
             changed |= DrawAdvancedDyeButton(slot, stage);
             return changed;
         }
 
         var width = 150 * ImGuiHelpers.GlobalScale;
         var s1    = stage.Stain1;
-        if (StainCombo("Dye 1", ref s1, width))
+        if (StainCombo("##dye1", ref s1, width))
         {
             stage.Stain1 = s1;
             changed      = true;
@@ -1207,7 +1149,7 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             ImGui.SameLine();
             var s2 = stage.Stain2;
-            if (StainCombo("Dye 2", ref s2, width))
+            if (StainCombo("##dye2", ref s2, width))
             {
                 stage.Stain2 = s2;
                 changed      = true;
@@ -1218,11 +1160,92 @@ public sealed class ConfigWindow : Window, IDisposable
         return changed;
     }
 
+    /// <summary>
+    /// The item dropdown, like Glamourer's item combo: the closed box shows the item's name; the open list has a search box (name
+    /// or item id) and every item for this slot, with Glamourer's own "Smallclothes (NPC)" first where it exists (Head, Body,
+    /// Hands, Legs and Feet; Glamourer/Gui/Equipment/ItemCombo.cs). It isn't in the game's Item sheet.
+    /// </summary>
+    private bool ItemCombo(ManagedSlot slot, ReplaceStage stage)
+    {
+        var smallclothes = Configuration.HasSmallclothes(slot) && stage.ItemId == Configuration.SmallclothesId(slot);
+        var name         = smallclothes ? SmallclothesName : ItemName(stage.ItemId);
+        var preview      = stage.ItemId == 0 ? "(choose an item)" : name.Length > 0 ? name : $"Unknown item #{stage.ItemId}";
+
+        ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
+        if (!ImGui.BeginCombo("##item", preview, ImGuiComboFlags.HeightLarge))
+            return false;
+
+        if (ImGui.IsWindowAppearing())
+        {
+            _itemFilter = string.Empty;
+            ImGui.SetKeyboardFocusHere();
+        }
+
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##itemSearch", "Search items...", ref _itemFilter, 64);
+
+        var filter  = _itemFilter;
+        var matches = new List<(ulong Id, string Label)>();
+        if (Configuration.HasSmallclothes(slot) && (filter.Length == 0 || SmallclothesName.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+            matches.Add((Configuration.SmallclothesId(slot), SmallclothesName));
+        matches.AddRange(EquipItemsFor(slot)
+            .Where(i => filter.Length == 0
+                     || i.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                     || i.Id.ToString().StartsWith(filter, StringComparison.Ordinal))
+            .Select(i => ((ulong)i.Id, i.Name)));
+
+        // A few thousand items fit in a list fine, but drawing them all every frame is slow, so the list stops at MaxItemRows.
+        var changed = false;
+        foreach (var (itemId, label) in matches.Take(MaxItemRows))
+        {
+            if (ImGui.Selectable($"{label}##{itemId}", stage.ItemId == itemId))
+            {
+                stage.ItemId = itemId;
+                if (itemId == Configuration.SmallclothesId(slot))
+                    (stage.Stain1, stage.Stain2) = ((byte)0, (byte)0);
+                changed = true;
+            }
+
+            if (ImGui.IsItemHovered() && itemId < uint.MaxValue - 512)
+                ImGui.SetTooltip($"Item id {itemId}");
+        }
+
+        if (matches.Count > MaxItemRows)
+            ImGui.TextDisabled($"{matches.Count - MaxItemRows} more. Type to narrow it down.");
+        else if (matches.Count == 0)
+            ImGui.TextDisabled("No matching item for this slot.");
+
+        ImGui.EndCombo();
+        return changed;
+    }
+
+    private const int MaxItemRows = 300;
+    private string _itemFilter = string.Empty;
+
     // ------------------------------------------------------------------ advanced dyes
 
     // Why the last palette button click couldn't start, shown next to that stage's button until the next click.
     private string?       _advancedDyeError;
     private ReplaceStage? _advancedDyeErrorStage;
+    private bool          _focusAdvancedDyeWindow;
+
+    /// <summary>
+    /// Whether Glamourer's main window is open. Glamourer has no IPC for that, but every plugin draws into Dalamud's one ImGui context,
+    /// so its window ("###GlamourerMainWindow", Glamourer/Gui/MainWindow.cs) can be looked up by name: it was drawn last frame if open.
+    /// </summary>
+    private static bool GlamourerWindowOpen()
+    {
+        try
+        {
+            var window = ImGuiP.FindWindowByName("###GlamourerMainWindow");
+            return !window.IsNull && window.WasActive;
+        }
+        catch
+        {
+            // When in doubt, leave Glamourer's window as it is afterwards.
+            return true;
+        }
+    }
 
     /// <summary>
     /// The palette button right of the dye dropdowns, like Glamourer's. It opens the stage's advanced dyes in Glamourer's own panel
@@ -1246,7 +1269,7 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.IsItemHovered())
         {
             var text = editingThis
-                ? "You are editing these advanced dyes in Glamourer right now."
+                ? "You are editing these advanced dyes in Glamourer right now.\nClick again to cancel and put your outfit back."
                 : "Open advanced dyes for this item.\nYou wear the item while you edit them in Glamourer's own Advanced Dyes panel; "
                 + "when you're done, your outfit goes back to how it was.";
             if (count > 0)
@@ -1261,10 +1284,16 @@ public sealed class ConfigWindow : Window, IDisposable
             changed            = true;
         }
 
-        if (clicked && !editingThis)
+        if (clicked && editingThis)
         {
-            _advancedDyeError      = stage.ItemId == 0 ? "Pick an item first." : preview.Start(slot, stage);
+            // A second click works like Cancel in Stripher's Advanced Dyes window.
+            preview.End(save: false);
+        }
+        else if (clicked)
+        {
+            _advancedDyeError      = stage.ItemId == 0 ? "Pick an item first." : preview.Start(slot, stage, GlamourerWindowOpen());
             _advancedDyeErrorStage = stage;
+            _focusAdvancedDyeWindow = _advancedDyeError == null;
         }
 
         if (_advancedDyeError != null && ReferenceEquals(_advancedDyeErrorStage, stage))
@@ -1285,19 +1314,24 @@ public sealed class ConfigWindow : Window, IDisposable
 
         var open = true;
         ImGui.SetNextWindowSize(new Vector2(440 * ImGuiHelpers.GlobalScale, 0), ImGuiCond.Appearing);
+        if (_focusAdvancedDyeWindow)
+        {
+            // Clicking the palette button focuses the settings window; bring this one back in front of it.
+            ImGui.SetNextWindowFocus();
+            _focusAdvancedDyeWindow = false;
+        }
+
         if (ImGui.Begin("Stripher: Advanced Dyes###StripherAdvancedDyes", ref open, ImGuiWindowFlags.NoCollapse))
         {
             var slotName = preview.Slot.DisplayName();
             var itemName = stage.IsSmallclothes ? SmallclothesName : ItemName(stage.ItemId);
             ImGui.TextUnformatted($"{slotName}: {itemName}");
-            ImGui.TextWrapped("You're wearing this item for now, with this stage's dyes. Edit its advanced dyes in Glamourer: Actors tab, "
-              + $"your character, then the palette button next to {slotName}. Everything there works as usual: hovering a row's target "
-              + "highlights it on you, and Export, Import and Reset work as in Glamourer.");
+            ImGui.TextWrapped("You're wearing this item for now, with this stage's dyes.");
+            // Glamourer has no IPC to open its Advanced Dyes panel or pick its slot, so this says which button to click.
+            ImGui.TextColored(Yellow, $"In Glamourer, click the palette button next to {slotName}.");
 
             if (!preview.GlamourerOpened)
                 ImGui.TextColored(Yellow, "Couldn't open Glamourer for you (this needs a newer Glamourer). Open it with /glamourer.");
-            if (ImGui.Button("Open Glamourer on me"))
-                preview.OpenGlamourer();
 
             if (preview.CurrentItem() is { } now && now.ItemId != stage.ItemId)
                 ImGui.TextColored(Yellow, $"You're wearing a different item in {slotName} now. Saved advanced dyes would come from that item.");
@@ -1312,8 +1346,6 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.SameLine();
             if (ImGui.Button("Cancel"))
                 preview.End(save: false);
-
-            ImGui.TextDisabled($"Either way, your {slotName} goes back to how it was, dyes and advanced dyes included.");
         }
 
         ImGui.End();
@@ -1377,6 +1409,7 @@ public sealed class ConfigWindow : Window, IDisposable
             stage.OptionMod   = dir;
             stage.OptionGroup = string.Empty;
             stage.OptionValues.Clear();
+            stage.OptionOffValues.Clear();
             changed = true;
         }
 
@@ -1399,6 +1432,7 @@ public sealed class ConfigWindow : Window, IDisposable
                 {
                     stage.OptionGroup = group;
                     stage.OptionValues.Clear();
+                    stage.OptionOffValues.Clear();
                     changed = true;
                 }
             }
@@ -1411,27 +1445,54 @@ public sealed class ConfigWindow : Window, IDisposable
 
         // Penumbra group types: 0 = single selection, 1 = multi selection (others behave like multi for our purposes).
         var single = group2.GroupType == 0;
-        ImGui.TextDisabled(single ? "Pick one option:" : "Tick the options to enable:");
-        foreach (var option in group2.Options)
+        if (single)
         {
-            var on = stage.OptionValues.Contains(option);
-            if (single)
+            ImGui.TextDisabled("Pick one option:");
+            foreach (var option in group2.Options)
             {
-                if (ImGui.RadioButton(option, on))
+                if (ImGui.RadioButton(option, stage.OptionValues.Contains(option)))
                 {
                     stage.OptionValues.Clear();
                     stage.OptionValues.Add(option);
                     changed = true;
                 }
             }
-            else if (ImGui.Checkbox(option, ref on))
-            {
-                if (on)
-                    stage.OptionValues.Add(option);
-                else
-                    stage.OptionValues.Remove(option);
-                changed = true;
-            }
+
+            return changed;
+        }
+
+        // Multi selection: each option is left as it is, turned on or turned off. Options left alone keep whatever they are set to
+        // in Penumbra (or by an earlier stage), so the stage changes only what it names.
+        ImGui.TextDisabled("For each option: leave it as it is, turn it on, or turn it off.");
+        var columnX = ImGui.GetCursorPosX() + 220 * ImGuiHelpers.GlobalScale;
+        for (var o = 0; o < group2.Options.Length; ++o)
+        {
+            var option = group2.Options[o];
+            var state  = stage.OptionValues.Contains(option) ? 1 : stage.OptionOffValues.Contains(option) ? 2 : 0;
+            ImGui.PushID($"opt{o}");
+            ImGui.TextUnformatted(option);
+            ImGui.SameLine(columnX);
+            var picked = state;
+            if (ImGui.RadioButton("Leave", state == 0))
+                picked = 0;
+            ImGui.SameLine();
+            if (ImGui.RadioButton("On", state == 1))
+                picked = 1;
+            ImGui.SameLine();
+            if (ImGui.RadioButton("Off", state == 2))
+                picked = 2;
+            ImGui.PopID();
+
+            if (picked == state)
+                continue;
+
+            stage.OptionValues.Remove(option);
+            stage.OptionOffValues.Remove(option);
+            if (picked == 1)
+                stage.OptionValues.Add(option);
+            else if (picked == 2)
+                stage.OptionOffValues.Add(option);
+            changed = true;
         }
 
         return changed;
@@ -1952,11 +2013,22 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         ImGui.SetNextItemWidth(width);
-        var preview = known ? current.Name : stain == 0 ? "None" : $"Unknown dye #{stain}";
+        // Like Glamourer: an undyed channel is an empty box, and right-clicking the box clears the dye.
+        var preview = known ? current.Name : stain == 0 ? string.Empty : $"Unknown dye #{stain}";
         var open    = ImGui.BeginCombo(label, preview, ImGuiComboFlags.HeightLarge);
         ImGui.PopStyleColor(pushed);
         if (!open)
+        {
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(stain == 0 ? "No dye. Click to pick one." : $"{preview}\nRight-click to remove the dye.");
+            if (stain != 0 && ImGui.IsItemClicked(ImGuiMouseButton.Right))
+            {
+                stain = 0;
+                return true;
+            }
+
             return false;
+        }
 
         if (ImGui.IsWindowAppearing())
         {

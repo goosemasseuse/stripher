@@ -178,8 +178,16 @@ public class ReplaceStage
     public string OptionMod { get; set; } = string.Empty;
     public string OptionGroup { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Single-selection group: the option to select. Multi-selection group: the options to turn on. Options of a multi-selection group
+    /// that are in neither list keep their current state (0.1.14 and older turned every unticked option off, see StripController).
+    /// </summary>
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<string> OptionValues { get; set; } = [];
+
+    /// <summary> Multi-selection group only: the options to turn off. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> OptionOffValues { get; set; } = [];
 
     /// <summary> If set, this stage waits for that step of another slot and happens in the same strip step. </summary>
     public StageLink? Link { get; set; }
@@ -195,7 +203,8 @@ public class ReplaceStage
             StageType.ItemSwap  => IsSmallclothes ? "Smallclothes (NPC)"
                 : $"Item {ItemId} (dye {Stain1}/{Stain2}{(AdvancedDyes is { Count: > 0 } ? ", advanced dyes" : string.Empty)})",
             StageType.ModToggle => $"Mods: +[{string.Join(", ", EnableMods)}] -[{string.Join(", ", DisableMods)}]",
-            StageType.ModOption => $"{OptionMod}: {OptionGroup} = {string.Join(", ", OptionValues)}",
+            StageType.ModOption => $"{OptionMod}: {OptionGroup} = {string.Join(", ", OptionValues)}"
+                                 + (OptionOffValues.Count > 0 ? $", off: {string.Join(", ", OptionOffValues)}" : string.Empty),
             _                   => "?",
         };
 
@@ -212,6 +221,7 @@ public class ReplaceStage
             OptionMod    = OptionMod,
             OptionGroup  = OptionGroup,
             OptionValues = [.. OptionValues],
+            OptionOffValues = [.. OptionOffValues],
             Link         = Link?.Clone(),
         };
 }

@@ -73,6 +73,7 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 
 - That Stripher picks up an automation switch in time. From source: `AutoDesignManager.Save` uses `SaveService.DelaySave`, and Luna's `StandardDelay` is 10 seconds in release builds (2 in debug), so the file changes about 10 seconds after the switch. After a new outfit mid-fight, Stripher waits up to 12 seconds (checking every 0.5 s) before restarting.
 
+- Closing Glamourer again (0.1.14.1): Stripher looks up Glamourer's ImGui window `###GlamourerMainWindow` (`ImGuiP.FindWindowByName`, `WasActive`) to see whether it was open, and closes it with `Glamourer.OpenMainWindow(false, -1)` (`PluginApi.OpenMainWindow`, `NavigationService.SetMainWindow`). Glamourer has no IPC to open its Advanced Dyes panel or choose its slot (`AdvancedDyePopup._drawIndex` is only set by its own palette buttons).
 - Advanced dyes (0.1.14): that ApplyState with only `"Materials"` changes nothing else, that the stage's advanced dyes stay on after the item swap, and that redress restores the outfit's own advanced dyes. Built from Glamourer's source (main branch, November 2026) without a game to test in.
 - What the game's own "weapon visible" toggle hides while a weapon is **drawn** in combat.
 - ContentType row ids (2 dungeons, 4 trials, 5 raids, 6 PvP, 21 deep dungeons, 28 ultimate) are game data. The settings window shows the detected category so it can be checked.

@@ -721,14 +721,32 @@ public sealed class StripController : IDisposable
             case StageType.ModOption:
             {
                 if (stage.OptionMod.Length > 0 && stage.OptionGroup.Length > 0
-                 && SetModTemporary(objectIndex, s, stage.OptionMod, enabled: true, stage.OptionGroup, stage.OptionValues))
+                 && SetModTemporary(objectIndex, s, stage.OptionMod, enabled: true, stage.OptionGroup, current => NewSelection(stage, current)))
                     _penumbra.Redraw(objectIndex);
                 break;
             }
         }
     }
 
-    private bool SetModTemporary(int objectIndex, Session s, string modDirectory, bool enabled, string? group, List<string>? values)
+    /// <summary>
+    /// What a mod option stage selects in its group. A single-selection group gets the stage's option. A multi-selection group only
+    /// changes the options the stage names: the "on" ones are added, the "off" ones removed, every other option stays as it is.
+    /// 0.1.14 and older replaced a multi-selection group's whole selection, which turned off every option the stage didn't tick, such
+    /// as the files a body mod's other features need. With body mods that could leave the body without its materials and crash the
+    /// game's renderer (seen with a body mod's piercing toggle).
+    /// </summary>
+    private List<string> NewSelection(ReplaceStage stage, IReadOnlyList<string> current)
+    {
+        var groups = _penumbra.GetAvailableModSettings(stage.OptionMod);
+        var single = groups != null && groups.TryGetValue(stage.OptionGroup, out var g) && g.GroupType == 0;
+        if (single)
+            return stage.OptionValues.Take(1).ToList();
+
+        return current.Except(stage.OptionOffValues).Concat(stage.OptionValues).Distinct().ToList();
+    }
+
+    private bool SetModTemporary(int objectIndex, Session s, string modDirectory, bool enabled, string? group,
+        Func<IReadOnlyList<string>, List<string>>? select)
     {
         if (!_penumbra.IsAvailable)
         {
@@ -752,8 +770,8 @@ public sealed class StripController : IDisposable
         }
 
         var options = new Dictionary<string, IReadOnlyList<string>>(current.Options);
-        if (group != null && values != null)
-            options[group] = values.ToList();
+        if (group != null && select != null)
+            options[group] = select(options.TryGetValue(group, out var now) ? now : []);
 
         var result = _penumbra.SetTemporaryModSettings(objectIndex, modDirectory, enabled, current.Priority, options, PenumbraKey);
         if (result != PenumbraEc.Success)
