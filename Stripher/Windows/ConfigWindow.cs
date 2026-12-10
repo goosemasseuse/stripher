@@ -71,8 +71,16 @@ public sealed class ConfigWindow : Window, IDisposable
     private static string VersionText()
         => typeof(ConfigWindow).Assembly.GetName().Version is { } v ? v.ToString(v.Revision > 0 ? 4 : 3) : "?";
 
+    /// <summary> Closing the settings window also ends an advanced dye edit, putting your outfit back. </summary>
+    public override void OnClose()
+    {
+        if (_plugin.DyePreview.Active)
+            _plugin.DyePreview.End(save: false);
+    }
+
     public override void Draw()
     {
+        DrawAdvancedDyeWindow();
         DrawStatusLine();
         if (!ImGui.BeginTabBar("##stripherTabs"))
             return;
@@ -576,10 +584,21 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (ImGui.Button("Reset to default order"))
         {
-            t.Slots = ManagedSlotExtensions.DefaultOrder.Select(t.Get).ToList();
+            // Gear slots go back to the default order; Body (Mod) slots keep their own order, after the gear.
+            t.Slots = ManagedSlotExtensions.DefaultOrder.Select(t.Get).Concat(t.Slots.Where(x => x.IsBodyMod)).ToList();
             t.SortLockedLast();
             changed = true;
         }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Add Body (Mod) slot"))
+        {
+            t.AddBodyMod();
+            changed = true;
+        }
+
+        Help("Adds a Body (Mod) slot to the strip order. It isn't gear: it changes your bare body mod with Penumbra stages (turn mods "
+          + "on/off, or change a mod's options), and takes its turn in the strip order like any other slot. Add as many as you like.");
 
         ImGui.Separator();
         // Column positions are computed from the arrow buttons' size and Dalamud's global UI scale, so the headers line up
@@ -624,7 +643,12 @@ public sealed class ConfigWindow : Window, IDisposable
                 }
 
                 ImGui.SameLine();
-                ImGui.TextUnformatted($"{i + 1,2}. {slot.Slot.DisplayName()}");
+                ImGui.TextUnformatted($"{i + 1,2}. {t.SlotName(slot)}");
+                if (slot.IsBodyMod)
+                {
+                    ImGui.SameLine();
+                    changed |= DrawSetDefaultMod(slot);
+                }
             }
             else
             {
@@ -633,6 +657,33 @@ public sealed class ConfigWindow : Window, IDisposable
             }
 
             ImGui.SameLine(lockX);
+            if (slot.IsBodyMod)
+            {
+                // Body (Mod) slots can't be locked (there is nothing to keep on). Their Lock column holds a remove button instead.
+                ImGui.BeginDisabled(!ImGui.GetIO().KeyCtrl);
+                var remove = ImGuiComponents.IconButton("##removeBodyMod", FontAwesomeIcon.Trash);
+                ImGui.EndDisabled();
+                Tooltip("Remove this Body (Mod) slot and its stages. Hold Ctrl while clicking.");
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(110);
+                ImGui.BeginDisabled();
+                EnumCombo("##mode", StripMode.Replace, _ => { }, v => v.ToString(), new[] { StripMode.Replace });
+                ImGui.EndDisabled();
+                Tooltip("Body (Mod) slots only replace: there is nothing to take off.");
+                ImGui.Indent(40);
+                changed |= DrawReplaceEditor(t, slot);
+                ImGui.Unindent(40);
+                ImGui.PopID();
+                if (remove)
+                {
+                    t.RemoveBodyMod(slot);
+                    changed = true;
+                    break;
+                }
+
+                continue;
+            }
+
             var locked = slot.Locked;
             if (ImGui.Checkbox("Lock", ref locked))
             {
@@ -883,10 +934,10 @@ public sealed class ConfigWindow : Window, IDisposable
 
     // ------------------------------------------------------------------ linked steps
 
-    private static string StepName(SlotConfig slot, int step)
+    private static string StepName(StripTemplate t, SlotConfig slot, int step)
         => step == StageLink.StripStep
-            ? $"{slot.Slot.DisplayName()}, {(slot.Mode == StripMode.Strip ? "strip" : "final strip")}"
-            : $"{slot.Slot.DisplayName()}, stage {step + 1}";
+            ? $"{t.SlotName(slot)}, {(slot.Mode == StripMode.Strip ? "strip" : "final strip")}"
+            : $"{t.SlotName(slot)}, stage {step + 1}";
 
     /// <summary>
     /// "Happens: on its own turn / together with [another slot's step]" for one step of a slot. A linked step waits for its partner
@@ -895,8 +946,8 @@ public sealed class ConfigWindow : Window, IDisposable
     private bool DrawLinkCombo(StripTemplate t, SlotConfig slot, int step, float width)
     {
         var link    = StripTemplate.LinkOf(slot, step);
-        var partner = link == null ? null : t.Slots.FirstOrDefault(x => x.Slot == link.Slot);
-        var preview = link == null || partner == null ? "On its own turn" : $"With {StepName(partner, link.Step)}";
+        var partner = t.Find(link);
+        var preview = link == null || partner == null ? "On its own turn" : $"With {StepName(t, partner, link.Step)}";
 
         var changed = false;
         ImGui.SetNextItemWidth(width);
@@ -916,12 +967,13 @@ public sealed class ConfigWindow : Window, IDisposable
 
                 foreach (var otherStep in steps)
                 {
-                    var target = new StageLink { Slot = other.Slot, Step = otherStep };
-                    if (t.WouldLoop(slot.Slot, step, target))
+                    var target = other.LinkTo(otherStep);
+                    if (t.WouldLoop(slot, step, target))
                         continue;
 
                     var desc = otherStep >= 0 ? $"  ({other.Stages[otherStep].Describe()})" : string.Empty;
-                    if (ImGui.Selectable($"With {StepName(other, otherStep)}{desc}##{other.Slot}{otherStep}", link != null && link.Is(other.Slot, otherStep)))
+                    if (ImGui.Selectable($"With {StepName(t, other, otherStep)}{desc}##{other.Slot}.{other.Instance}.{otherStep}",
+                            link != null && link.Is(other, otherStep)))
                     {
                         SetLink(slot, step, target);
                         changed = true;
@@ -976,18 +1028,28 @@ public sealed class ConfigWindow : Window, IDisposable
         if (!ImGui.TreeNode($"Replace stages ({slot.Stages.Count})###stages"))
             return false;
 
-        var final = slot.FinalStrip;
-        if (ImGui.Checkbox("Strip after the last stage", ref final))
+        if (slot.IsBodyMod)
         {
-            slot.FinalStrip = final;
-            changed         = true;
+            // Not gear: there is nothing to strip after the last stage.
+            ImGui.TextDisabled($"Default body mod: {(slot.DefaultMod.Length == 0 ? "not set" : ModName(slot.DefaultMod))}");
+            Help("New stages of this slot start with this mod already picked. Change it with \"Set Default\" next to the slot's name. "
+              + "You can still pick any mod in each stage.");
         }
-
-        Help("Each stage runs once. Without this the slot stays at its last stage; with it the slot ends empty.");
-        if (slot.FinalStrip)
+        else
         {
-            ImGui.SameLine();
-            changed |= DrawLinkCombo(t, slot, StageLink.StripStep, 230 * ImGuiHelpers.GlobalScale);
+            var final = slot.FinalStrip;
+            if (ImGui.Checkbox("Strip after the last stage", ref final))
+            {
+                slot.FinalStrip = final;
+                changed         = true;
+            }
+
+            Help("Each stage runs once. Without this the slot stays at its last stage; with it the slot ends empty.");
+            if (slot.FinalStrip)
+            {
+                ImGui.SameLine();
+                changed |= DrawLinkCombo(t, slot, StageLink.StripStep, 230 * ImGuiHelpers.GlobalScale);
+            }
         }
 
         for (var s = 0; s < slot.Stages.Count; ++s)
@@ -998,18 +1060,23 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextUnformatted($"Stage {s + 1}");
             ImGui.SameLine();
             ImGui.SetNextItemWidth(220);
-            changed |= EnumCombo("##type", stage.Type, v => stage.Type = v, v => v switch
+            changed |= EnumCombo("##type", stage.Type, v =>
+            {
+                stage.Type = v;
+                if (slot.IsBodyMod)
+                    PrefillDefaultMod(slot, stage);
+            }, v => v switch
             {
                 StageType.ItemSwap  => "Glamourer item swap",
                 StageType.ModToggle => "Penumbra mod on/off",
                 StageType.ModOption => "Penumbra mod option",
                 _                   => v.ToString(),
-            });
+            }, slot.IsBodyMod ? new[] { StageType.ModToggle, StageType.ModOption } : null);
             ImGui.SameLine();
             if (ImGui.SmallButton("Remove"))
             {
                 slot.Stages.RemoveAt(s);
-                t.OnStageRemoved(slot.Slot, s);
+                t.OnStageRemoved(slot, s);
                 ImGui.PopID();
                 changed = true;
                 break;
@@ -1022,7 +1089,7 @@ public sealed class ConfigWindow : Window, IDisposable
             changed |= stage.Type switch
             {
                 StageType.ItemSwap  => DrawItemStage(slot.Slot, stage),
-                StageType.ModToggle => DrawModToggleStage(stage),
+                StageType.ModToggle => DrawModToggleStage(stage, slot.IsBodyMod ? slot.DefaultMod : string.Empty),
                 StageType.ModOption => DrawModOptionStage(stage),
                 _                   => false,
             };
@@ -1031,7 +1098,14 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (ImGui.Button("Add stage"))
         {
-            slot.Stages.Add(new ReplaceStage());
+            var stage = new ReplaceStage();
+            if (slot.IsBodyMod)
+            {
+                stage.Type = StageType.ModToggle;
+                PrefillDefaultMod(slot, stage);
+            }
+
+            slot.Stages.Add(stage);
             changed = true;
         }
 
@@ -1108,14 +1182,16 @@ public sealed class ConfigWindow : Window, IDisposable
         if (smallclothes)
         {
             ImGui.TextDisabled("Smallclothes can't be dyed.");
+            changed |= DrawAdvancedDyeButton(slot, stage);
             return changed;
         }
 
-        // Like Glamourer's equipment panel: one dropdown per dye channel the item has.
+        // Like Glamourer's equipment panel: one dropdown per dye channel the item has, then the advanced dyes button.
         var dyeCount = DyeCount(stage.ItemId);
         if (dyeCount == 0)
         {
             ImGui.TextDisabled("This item can't be dyed.");
+            changed |= DrawAdvancedDyeButton(slot, stage);
             return changed;
         }
 
@@ -1138,19 +1214,124 @@ public sealed class ConfigWindow : Window, IDisposable
             }
         }
 
+        changed |= DrawAdvancedDyeButton(slot, stage);
         return changed;
     }
 
-    private bool DrawModToggleStage(ReplaceStage stage)
+    // ------------------------------------------------------------------ advanced dyes
+
+    // Why the last palette button click couldn't start, shown next to that stage's button until the next click.
+    private string?       _advancedDyeError;
+    private ReplaceStage? _advancedDyeErrorStage;
+
+    /// <summary>
+    /// The palette button right of the dye dropdowns, like Glamourer's. It opens the stage's advanced dyes in Glamourer's own panel
+    /// (see Core/AdvancedDyePreview.cs). Green when the stage has advanced dyes, yellow while you are editing them.
+    /// </summary>
+    private bool DrawAdvancedDyeButton(ManagedSlot slot, ReplaceStage stage)
+    {
+        var preview     = _plugin.DyePreview;
+        var editingThis = preview.Active && ReferenceEquals(preview.Stage, stage);
+        var count       = AdvancedDyes.Count(stage.AdvancedDyes);
+        var changed     = false;
+
+        ImGui.SameLine();
+        var colored = editingThis || count > 0;
+        if (colored)
+            ImGui.PushStyleColor(ImGuiCol.Text, editingThis ? Yellow : Green);
+        var clicked = ImGuiComponents.IconButton("##advDyes", FontAwesomeIcon.Palette);
+        if (colored)
+            ImGui.PopStyleColor();
+
+        if (ImGui.IsItemHovered())
+        {
+            var text = editingThis
+                ? "You are editing these advanced dyes in Glamourer right now."
+                : "Open advanced dyes for this item.\nYou wear the item while you edit them in Glamourer's own Advanced Dyes panel; "
+                + "when you're done, your outfit goes back to how it was.";
+            if (count > 0)
+                text += $"\n\nThis stage has advanced dyes ({count} row{(count == 1 ? string.Empty : "s")}).\n"
+                      + "Hold Ctrl and right-click to remove them.";
+            ImGui.SetTooltip(text);
+        }
+
+        if (count > 0 && !editingThis && ImGui.IsItemClicked(ImGuiMouseButton.Right) && ImGui.GetIO().KeyCtrl)
+        {
+            stage.AdvancedDyes = null;
+            changed            = true;
+        }
+
+        if (clicked && !editingThis)
+        {
+            _advancedDyeError      = stage.ItemId == 0 ? "Pick an item first." : preview.Start(slot, stage);
+            _advancedDyeErrorStage = stage;
+        }
+
+        if (_advancedDyeError != null && ReferenceEquals(_advancedDyeErrorStage, stage))
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(Yellow, _advancedDyeError);
+        }
+
+        return changed;
+    }
+
+    /// <summary> The small Stripher window shown while a stage's advanced dyes are being edited in Glamourer. </summary>
+    private void DrawAdvancedDyeWindow()
+    {
+        var preview = _plugin.DyePreview;
+        if (!preview.Active || preview.Stage is not { } stage)
+            return;
+
+        var open = true;
+        ImGui.SetNextWindowSize(new Vector2(440 * ImGuiHelpers.GlobalScale, 0), ImGuiCond.Appearing);
+        if (ImGui.Begin("Stripher: Advanced Dyes###StripherAdvancedDyes", ref open, ImGuiWindowFlags.NoCollapse))
+        {
+            var slotName = preview.Slot.DisplayName();
+            var itemName = stage.IsSmallclothes ? SmallclothesName : ItemName(stage.ItemId);
+            ImGui.TextUnformatted($"{slotName}: {itemName}");
+            ImGui.TextWrapped("You're wearing this item for now, with this stage's dyes. Edit its advanced dyes in Glamourer: Actors tab, "
+              + $"your character, then the palette button next to {slotName}. Everything there works as usual: hovering a row's target "
+              + "highlights it on you, and Export, Import and Reset work as in Glamourer.");
+
+            if (!preview.GlamourerOpened)
+                ImGui.TextColored(Yellow, "Couldn't open Glamourer for you (this needs a newer Glamourer). Open it with /glamourer.");
+            if (ImGui.Button("Open Glamourer on me"))
+                preview.OpenGlamourer();
+
+            if (preview.CurrentItem() is { } now && now.ItemId != stage.ItemId)
+                ImGui.TextColored(Yellow, $"You're wearing a different item in {slotName} now. Saved advanced dyes would come from that item.");
+
+            ImGui.Separator();
+            if (ImGui.Button("Save to stage and close"))
+            {
+                if (preview.End(save: true) >= 0)
+                    _config.Save();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel"))
+                preview.End(save: false);
+
+            ImGui.TextDisabled($"Either way, your {slotName} goes back to how it was, dyes and advanced dyes included.");
+        }
+
+        ImGui.End();
+        if (!open && preview.Active)
+            preview.End(save: false);
+    }
+
+    /// <param name="defaultMod"> What a newly added row starts with: a Body (Mod) slot's default body mod, or empty. </param>
+    private bool DrawModToggleStage(ReplaceStage stage, string defaultMod)
     {
         var changed = false;
         ImGui.TextDisabled("Disable these mods, then enable these mods, in your character's collection (temporarily).");
-        changed |= DrawModList("Disable", stage.DisableMods);
-        changed |= DrawModList("Enable", stage.EnableMods);
+        changed |= DrawModList("Disable", stage.DisableMods, defaultMod);
+        changed |= DrawModList("Enable", stage.EnableMods, defaultMod);
         return changed;
     }
 
-    private bool DrawModList(string label, List<string> mods)
+    private bool DrawModList(string label, List<string> mods, string defaultMod)
     {
         var changed = false;
         ImGui.TextUnformatted($"{label}:");
@@ -1179,7 +1360,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (ImGui.SmallButton($"+ mod to {label.ToLowerInvariant()}"))
         {
-            mods.Add(string.Empty);
+            mods.Add(defaultMod);
             changed = true;
         }
 
@@ -1256,47 +1437,123 @@ public sealed class ConfigWindow : Window, IDisposable
         return changed;
     }
 
+    private void RefreshModList()
+    {
+        if ((DateTime.UtcNow - _modListFetched).TotalSeconds <= 10)
+            return;
+
+        _modList        = _plugin.Penumbra.GetModList();
+        _modListFetched = DateTime.UtcNow;
+    }
+
+    /// <summary> A mod's display name, or its directory with "(not found)" when Penumbra doesn't know it. </summary>
+    private string ModName(string modDirectory)
+    {
+        RefreshModList();
+        return _modList.TryGetValue(modDirectory, out var n) ? n : $"{modDirectory} (not found)";
+    }
+
     private bool ModCombo(string label, ref string modDirectory)
     {
-        if ((DateTime.UtcNow - _modListFetched).TotalSeconds > 10)
-        {
-            _modList        = _plugin.Penumbra.GetModList();
-            _modListFetched = DateTime.UtcNow;
-        }
-
-        var preview = modDirectory.Length == 0
-            ? "(choose a mod)"
-            : _modList.TryGetValue(modDirectory, out var n) ? n : $"{modDirectory} (not found)";
+        RefreshModList();
+        var preview = modDirectory.Length == 0 ? "(choose a mod)" : ModName(modDirectory);
         var changed = false;
         if (ImGui.BeginCombo(label, preview, ImGuiComboFlags.HeightLarge))
         {
-            if (ImGui.IsWindowAppearing())
-            {
-                _modFilter = string.Empty;
-                ImGui.SetKeyboardFocusHere();
-            }
-
-            ImGui.SetNextItemWidth(-1);
-            ImGui.InputTextWithHint("##modSearch", "Search mods...", ref _modFilter, 128);
-
-            foreach (var (dir, name) in _modList.OrderBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase))
-            {
-                if (_modFilter.Length > 0
-                 && !name.Contains(_modFilter, StringComparison.OrdinalIgnoreCase)
-                 && !dir.Contains(_modFilter, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                if (ImGui.Selectable($"{name}##{dir}", dir == modDirectory))
-                {
-                    modDirectory = dir;
-                    changed      = true;
-                }
-            }
-
+            changed = DrawModPicker(ref modDirectory);
             ImGui.EndCombo();
         }
 
         return changed;
+    }
+
+    /// <summary> The inside of a mod dropdown: a search box, then every Penumbra mod. Call inside an open combo or popup. </summary>
+    private bool DrawModPicker(ref string modDirectory)
+    {
+        if (ImGui.IsWindowAppearing())
+        {
+            _modFilter = string.Empty;
+            ImGui.SetKeyboardFocusHere();
+        }
+
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##modSearch", "Search mods...", ref _modFilter, 128);
+
+        var changed = false;
+        foreach (var (dir, name) in _modList.OrderBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase))
+        {
+            if (_modFilter.Length > 0
+             && !name.Contains(_modFilter, StringComparison.OrdinalIgnoreCase)
+             && !dir.Contains(_modFilter, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (ImGui.Selectable($"{name}##{dir}", dir == modDirectory))
+            {
+                modDirectory = dir;
+                changed      = true;
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// The "Set Default" button of a Body (Mod) slot: pick that slot's body mod from a searchable list. New stages of this slot
+    /// (and stages switched to another type) start with it. Every Body (Mod) slot has its own default.
+    /// </summary>
+    private bool DrawSetDefaultMod(SlotConfig slot)
+    {
+        if (ImGui.SmallButton("Set Default"))
+            ImGui.OpenPopup("##defaultModPopup");
+        Tooltip(slot.DefaultMod.Length == 0
+            ? "Pick this slot's body mod. New stages of this slot start with it already chosen."
+            : $"Default body mod: {ModName(slot.DefaultMod)}\nClick to change it. New stages of this slot start with it already chosen.");
+
+        var changed = false;
+        ImGui.SetNextWindowSize(new Vector2(350 * ImGuiHelpers.GlobalScale, 0));
+        if (ImGui.BeginPopup("##defaultModPopup"))
+        {
+            RefreshModList();
+            ImGui.TextUnformatted("Default body mod for this slot");
+            if (slot.DefaultMod.Length > 0)
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Clear"))
+                {
+                    slot.DefaultMod = string.Empty;
+                    changed         = true;
+                    ImGui.CloseCurrentPopup();
+                }
+            }
+
+            var dir = slot.DefaultMod;
+            if (ImGui.BeginChild("##defaultModList", new Vector2(0, 300 * ImGuiHelpers.GlobalScale), false))
+            {
+                if (DrawModPicker(ref dir))
+                {
+                    slot.DefaultMod = dir;
+                    foreach (var stage in slot.Stages)
+                        PrefillDefaultMod(slot, stage);
+                    changed = true;
+                    ImGui.CloseCurrentPopup();
+                }
+            }
+
+            ImGui.EndChild();
+            ImGui.EndPopup();
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Fill a Body (Mod) stage's empty "Mod" dropdown (Penumbra mod option) with the slot's default body mod. Never overwrites a mod
+    /// already picked. "Penumbra mod on/off" rows get the default when they are added (see DrawModList).
+    /// </summary>
+    private static void PrefillDefaultMod(SlotConfig slot, ReplaceStage stage)
+    {
+        if (slot.DefaultMod.Length > 0 && stage.Type == StageType.ModOption && stage.OptionMod.Length == 0)
+            stage.OptionMod = slot.DefaultMod;
     }
 
     // ------------------------------------------------------------------ content types
@@ -1604,12 +1861,13 @@ public sealed class ConfigWindow : Window, IDisposable
     private static string StripTargetName(StripTarget v)
         => v == StripTarget.Nothing ? "Nothing (shows your body / nude mod)" : "Smallclothes (NPC)";
 
-    private static bool EnumCombo<T>(string label, T current, Action<T> set, Func<T, string> name) where T : struct, Enum
+    private static bool EnumCombo<T>(string label, T current, Action<T> set, Func<T, string> name, IEnumerable<T>? values = null)
+        where T : struct, Enum
     {
         var changed = false;
         if (ImGui.BeginCombo(label, name(current)))
         {
-            foreach (var value in Enum.GetValues<T>())
+            foreach (var value in values ?? Enum.GetValues<T>())
             {
                 if (ImGui.Selectable(name(value), value.Equals(current)))
                 {

@@ -33,6 +33,7 @@ public sealed class Plugin : IDalamudPlugin
     public StripController Controller { get; }
     public GlamourerAutomationWatcher Automation { get; }
     public SyncedPlayerWatcher SyncWatcher { get; }
+    public AdvancedDyePreview DyePreview { get; }
 
     public readonly WindowSystem WindowSystem = new("Stripher");
     private ConfigWindow ConfigWindow { get; }
@@ -59,6 +60,9 @@ public sealed class Plugin : IDalamudPlugin
         Controller.RaiseStatusIds = new HashSet<uint> { 148, 1140 };
         Controller.AutomationReloadCount = () => Automation.ReloadCount;
         Controller.AutomationLinksInUse  = () => Configuration.Templates.Any(t => t.AutomationLinks.Count > 0);
+
+        DyePreview = new AdvancedDyePreview(Glamourer, ObjectTable, ClientState, ChatGui, Log, () => Controller.SessionActive);
+        Controller.Paused = () => DyePreview.Active;
 
         SyncWatcher = new SyncedPlayerWatcher(Configuration, Controller, PluginInterface, Framework, ObjectTable, ClientState, Notifications, Log);
 
@@ -90,6 +94,9 @@ public sealed class Plugin : IDalamudPlugin
         Automation.Dispose();
         SyncWatcher.Dispose();
         ConfigWindow.Dispose();
+
+        // Puts back the item you wore if you were editing a stage's advanced dyes.
+        DyePreview.Dispose();
 
         // Redresses if a session is active, so unloading the plugin never leaves you stripped.
         Controller.Dispose();

@@ -14,6 +14,9 @@ public sealed class AppearanceSnapshot
 
     public bool WeaponVisible { get; set; } = true;
 
+    /// <summary> Glamourer's advanced dyes ("Materials") at the time of the snapshot, or null. Only kept for the baseline. </summary>
+    public JObject? Materials { get; set; }
+
     public static readonly string[] WeaponKeys = ["MainHand", "OffHand"];
 
     /// <summary>
@@ -40,6 +43,8 @@ public sealed class AppearanceSnapshot
         if (equipment["Weapon"] is JObject weapon && weapon["Show"] is { } show)
             ret.WeaponVisible = show.Value<bool>();
 
+        ret.Materials = AdvancedDyes.MaterialsOf(state)?.DeepClone() as JObject;
+
         return ret;
     }
 
@@ -48,7 +53,7 @@ public sealed class AppearanceSnapshot
 
     public AppearanceSnapshot Clone()
     {
-        var ret = new AppearanceSnapshot { WeaponVisible = WeaponVisible };
+        var ret = new AppearanceSnapshot { WeaponVisible = WeaponVisible, Materials = Materials };
         foreach (var (k, v) in Slots)
             ret.Slots[k] = v;
         return ret;

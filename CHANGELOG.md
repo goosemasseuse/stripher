@@ -3,6 +3,19 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.1.14
+
+### New
+- **Body (Mod) slots:** a new **Add Body (Mod) slot** button next to "Reset to default order" adds a slot for your bare body mod rather than gear. Add as many as you like; the Default template and new templates start with none. They only have **Replace**, with "Penumbra mod on/off" and "Penumbra mod option" stages (as many as you like), and take their turn in the strip order like any other slot. They can't be locked or stripped and have no "Strip after the last stage". Their stages can be linked with gear steps both ways. Remove one with its trash button (hold Ctrl).
+  - **Set Default** next to each Body (Mod) label picks that slot's body mod from a searchable list. Every new mod dropdown in that slot's stages starts with it, and you can still change each one or the default at any time. Each Body (Mod) slot has its own default.
+- **Advanced dyes for item swap stages:** a palette button to the right of the dye dropdowns. It puts the stage's item on you (with its dyes) and opens Glamourer on your character, where you edit the advanced dyes in Glamourer's own panel with its live preview, row highlight, Export, Import and Reset. **Save to stage and close** in Stripher's Advanced Dyes window copies them into the stage. Saving, cancelling or closing the window puts that slot back the way it was: the item, dyes and advanced dyes. Ctrl + right-click the palette button removes a stage's advanced dyes. The stage's advanced dyes go on right after its item swap during a fight.
+
+### Changed
+- The Wrists slot is now labelled "Wrists".
+
+### Fixed
+- Redress now puts back your outfit's own Glamourer advanced dyes. Before, a slot that had been stripped or swapped came back without them, because Glamourer drops a slot's advanced dyes when its item changes.
+
 ## 0.1.13
 
 ### New

@@ -368,8 +368,12 @@ public sealed class StripController : IDisposable
         }
     }
 
+    /// <summary> Set by the plugin: true while you preview a stage's advanced dyes, so no strip session starts on a borrowed item. </summary>
+    public Func<bool>? Paused { get; set; }
+
     private bool IsArmed()
-        => _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current) && _config.IsRoleEnabled(CurrentRole);
+        => _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current) && _config.IsRoleEnabled(CurrentRole)
+         && Paused?.Invoke() != true;
 
     private void OnDamage(uint damage, int objectIndex, uint maxHp)
     {
@@ -470,7 +474,7 @@ public sealed class StripController : IDisposable
         foreach (var cfg in configs)
         {
             var rt = new SlotRuntime(cfg);
-            if (cfg.Mode == StripMode.Strip)
+            if (cfg.Mode == StripMode.Strip && !cfg.IsBodyMod)
             {
                 // A slot that is already empty would make a step with no visible change, so it is skipped.
                 if (baseline.Get(cfg.Slot.JsonKey()) is not { } v || v.ItemId != NothingId(cfg.Slot))
@@ -480,7 +484,7 @@ public sealed class StripController : IDisposable
             {
                 for (var i = 0; i < cfg.Stages.Count; ++i)
                     rt.Queue.Enqueue(SlotAction.Stage(i));
-                if (cfg.FinalStrip)
+                if (cfg.FinalStrip && !cfg.IsBodyMod)
                     rt.Queue.Enqueue(SlotAction.Strip);
             }
 
@@ -507,7 +511,7 @@ public sealed class StripController : IDisposable
     private static bool Waiting(Session s, SlotRuntime r)
         => r.Queue.Count > 0
          && ActiveLink(s, r, r.Queue.Peek()) is { } link
-         && s.Slots.Any(p => p != r && p.Config.Slot == link.Slot && p.Queue.Any(a => a.Step == link.Step));
+         && s.Slots.Any(p => p != r && p.Config.Is(link) && p.Queue.Any(a => a.Step == link.Step));
 
     private (SlotRuntime? Slot, SlotAction Action, bool Weapon) NextAction(Session s)
     {
@@ -537,7 +541,7 @@ public sealed class StripController : IDisposable
         // stuck, the first one goes on its own.
         if (s.Slots.FirstOrDefault(r => r.Queue.Count > 0) is { } stuck)
         {
-            _log.Warning($"{stuck.Config.Slot.DisplayName()} was waiting for a linked step that can't happen; it goes on its own.");
+            _log.Warning($"{s.Template.SlotName(stuck.Config)} was waiting for a linked step that can't happen; it goes on its own.");
             return (stuck, stuck.Queue.Dequeue(), false);
         }
 
@@ -563,13 +567,13 @@ public sealed class StripController : IDisposable
 
         foreach (var other in s.Slots)
         {
-            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config.Slot, action.Step)))
+            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config, action.Step)))
                 continue;
 
             while (other.Queue.Count > 0)
             {
                 var next   = other.Queue.Dequeue();
-                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config.Slot, action.Step);
+                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config, action.Step);
                 RunWithLinked(s, other, next, run, depth + 1);
                 if (linked)
                     break;
@@ -580,9 +584,15 @@ public sealed class StripController : IDisposable
     private void RunAction(int objectIndex, Session s, SlotRuntime slot, SlotAction action)
     {
         if (action.IsStrip)
-            StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
+        {
+            // Body (Mod) slots have nothing to take off (the editor and Normalize never give them a strip step).
+            if (!slot.Config.IsBodyMod)
+                StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
+        }
         else
+        {
             ApplyStage(objectIndex, slot.Config, action.StageIndex, s);
+        }
     }
 
     private void DoStep(int objectIndex)
@@ -679,10 +689,22 @@ public sealed class StripController : IDisposable
         var stage = slot.Stages[stageIndex];
         switch (stage.Type)
         {
+            case StageType.ItemSwap when slot.IsBodyMod:
+                // Not a gear slot: nothing to swap.
+                break;
             case StageType.ItemSwap:
             {
                 var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, WriteFlags);
                 Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
+                if (ec == GlamourerEc.Success && AdvancedDyes.Count(stage.AdvancedDyes) > 0)
+                {
+                    // After the item: Glamourer drops a slot's advanced dyes when its item changes, so they go on the new item.
+                    var r = AdvancedDyes.Set(_glamourer, objectIndex, GlamourerKey, k => AdvancedDyes.IsForSlot(k, slot.Slot), stage.AdvancedDyes);
+                    if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
+                        Print($"Glamourer refused the advanced dyes of {slot.Slot.DisplayName()} stage {stageIndex + 1}: {r}.");
+                    s.AnyAdvancedDyes = true;
+                }
+
                 break;
             }
             case StageType.ModToggle:
@@ -834,6 +856,16 @@ public sealed class StripController : IDisposable
             if (current != null && current.WeaponVisible != target.WeaponVisible)
                 _glamourer.SetMetaState(idx, GlamourerIpc.MetaWeaponState, target.WeaponVisible, 0, GlamourerIpc.FlagOnce);
 
+            // 2b. Advanced dyes on gear: Glamourer drops them when a slot's item changes, so stripped slots lost theirs. Put the
+            //     baseline's back, and take off any a stage left on an item that is also in the baseline.
+            var baselineDyes = AdvancedDyes.Filter(target.Materials, AdvancedDyes.IsForGear);
+            if (baselineDyes != null || s.AnyAdvancedDyes)
+            {
+                var r = AdvancedDyes.Set(_glamourer, idx, 0, AdvancedDyes.IsForGear, baselineDyes);
+                if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
+                    _log.Warning($"Could not restore advanced dyes: {r}.");
+            }
+
             // 3. Belt and braces: release a lock that Stripher 0.1.6 or older may have left.
             _glamourer.UnlockState(idx, GlamourerKey);
 
@@ -866,7 +898,7 @@ public sealed class StripController : IDisposable
             case "OffHand":  slot = GlamourerIpc.SlotOffHand; return true;
         }
 
-        if (Enum.TryParse<ManagedSlot>(key, out var managed))
+        if (Enum.TryParse<ManagedSlot>(key, out var managed) && managed.IsGear())
         {
             slot = (byte)managed;
             return true;
@@ -915,7 +947,7 @@ public sealed class StripController : IDisposable
         if (ec != GlamourerEc.Success || AppearanceSnapshot.FromGlamourerState(state) is not { } current)
             return;
 
-        var changed = Enum.GetValues<ManagedSlot>()
+        var changed = ManagedSlotExtensions.GearSlots
             .Select(m => m.JsonKey())
             .Where(k => current.Get(k) != s.Expected.Get(k))
             .ToList();
@@ -1096,6 +1128,7 @@ public sealed class StripController : IDisposable
         public bool Complete;
         public int StepsTaken;
         public bool AnyPenumbraChange;
+        public bool AnyAdvancedDyes;
         public readonly Dictionary<string, ModSettingsSnapshot> ModCache = new();
     }
 

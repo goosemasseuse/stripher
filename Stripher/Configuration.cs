@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Configuration;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace Stripher;
 
@@ -19,10 +20,26 @@ public enum ManagedSlot : byte
     Wrists = 11,
     RFinger = 12,
     LFinger = 14,
+
+    /// <summary>
+    /// Not a gear slot: a "Body (Mod)" slot that only runs Penumbra stages on your bare body mod. A template can hold any number of
+    /// them, told apart by <see cref="SlotConfig.Instance"/>. Never passed to Glamourer.
+    /// </summary>
+    BodyMod = 200,
 }
 
 public static class ManagedSlotExtensions
 {
+    /// <summary> The 10 gear slots, without Body (Mod). </summary>
+    public static readonly ManagedSlot[] GearSlots =
+    [
+        ManagedSlot.Head, ManagedSlot.Body, ManagedSlot.Hands, ManagedSlot.Legs, ManagedSlot.Feet,
+        ManagedSlot.Ears, ManagedSlot.Neck, ManagedSlot.Wrists, ManagedSlot.RFinger, ManagedSlot.LFinger,
+    ];
+
+    public static bool IsGear(this ManagedSlot slot)
+        => slot != ManagedSlot.BodyMod && Enum.IsDefined(slot);
+
     public static readonly ManagedSlot[] DefaultOrder =
     [
         ManagedSlot.Head, ManagedSlot.Hands, ManagedSlot.Feet, ManagedSlot.Body, ManagedSlot.Legs,
@@ -32,7 +49,8 @@ public static class ManagedSlotExtensions
     public static string DisplayName(this ManagedSlot slot)
         => slot switch
         {
-            ManagedSlot.Wrists  => "Wrists (bracelet)",
+            ManagedSlot.Wrists  => "Wrists",
+            ManagedSlot.BodyMod => "Body (Mod)",
             ManagedSlot.Neck    => "Neck",
             ManagedSlot.Ears    => "Ears",
             ManagedSlot.RFinger => "Right Ring",
@@ -113,13 +131,20 @@ public class StageLink
     public const int StripStep = -1;
 
     public ManagedSlot Slot { get; set; }
+
+    /// <summary> Which Body (Mod) slot, when <see cref="Slot"/> is BodyMod (see <see cref="SlotConfig.Instance"/>). 0 for gear slots. </summary>
+    public int Instance { get; set; }
+
     public int Step { get; set; }
 
     public StageLink Clone()
-        => new() { Slot = Slot, Step = Step };
+        => new() { Slot = Slot, Instance = Instance, Step = Step };
 
-    public bool Is(ManagedSlot slot, int step)
-        => Slot == slot && Step == step;
+    public bool Is(SlotConfig slot, int step)
+        => slot.Is(this) && Step == step;
+
+    public (ManagedSlot, int) Key
+        => (Slot, Instance);
 }
 
 [Serializable]
@@ -135,6 +160,12 @@ public class ReplaceStage
     public ulong ItemId { get; set; }
     public byte Stain1 { get; set; }
     public byte Stain2 { get; set; }
+
+    /// <summary>
+    /// Glamourer advanced dyes for this item, copied from Glamourer's state: its "Materials" entries for this slot, exactly as
+    /// Glamourer wrote them (see Core/AdvancedDyes.cs). Null when the stage has none.
+    /// </summary>
+    public JObject? AdvancedDyes { get; set; }
 
     // Penumbra mod on/off: mods are identified by their Penumbra mod directory name.
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
@@ -161,7 +192,8 @@ public class ReplaceStage
     public string Describe()
         => Type switch
         {
-            StageType.ItemSwap  => IsSmallclothes ? "Smallclothes (NPC)" : $"Item {ItemId} (dye {Stain1}/{Stain2})",
+            StageType.ItemSwap  => IsSmallclothes ? "Smallclothes (NPC)"
+                : $"Item {ItemId} (dye {Stain1}/{Stain2}{(AdvancedDyes is { Count: > 0 } ? ", advanced dyes" : string.Empty)})",
             StageType.ModToggle => $"Mods: +[{string.Join(", ", EnableMods)}] -[{string.Join(", ", DisableMods)}]",
             StageType.ModOption => $"{OptionMod}: {OptionGroup} = {string.Join(", ", OptionValues)}",
             _                   => "?",
@@ -174,6 +206,7 @@ public class ReplaceStage
             ItemId       = ItemId,
             Stain1       = Stain1,
             Stain2       = Stain2,
+            AdvancedDyes = (JObject?)AdvancedDyes?.DeepClone(),
             EnableMods   = [.. EnableMods],
             DisableMods  = [.. DisableMods],
             OptionMod    = OptionMod,
@@ -187,6 +220,28 @@ public class ReplaceStage
 public class SlotConfig
 {
     public ManagedSlot Slot { get; set; }
+
+    /// <summary> Tells Body (Mod) slots apart (1, 2, ...; unique within a template, never reused while the slot exists). 0 for gear slots. </summary>
+    public int Instance { get; set; }
+
+    /// <summary> Body (Mod) only: the body mod (Penumbra mod directory) that new stages of this slot start with. </summary>
+    public string DefaultMod { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsBodyMod
+        => Slot == ManagedSlot.BodyMod;
+
+    [JsonIgnore]
+    public (ManagedSlot, int) Key
+        => (Slot, Instance);
+
+    /// <summary> Whether a link points at this slot. </summary>
+    public bool Is(StageLink link)
+        => link.Slot == Slot && link.Instance == Instance;
+
+    public StageLink LinkTo(int step)
+        => new() { Slot = Slot, Instance = Instance, Step = step };
+
     public bool Locked { get; set; }
     public StripMode Mode { get; set; } = StripMode.Strip;
 
@@ -209,6 +264,8 @@ public class SlotConfig
         => new()
         {
             Slot       = Slot,
+            Instance   = Instance,
+            DefaultMod = DefaultMod,
             Locked     = Locked,
             Mode       = Mode,
             Stages     = Stages.Select(st => st.Clone()).ToList(),
@@ -300,8 +357,43 @@ public class StripTemplate
             StripTarget           = StripTarget,
         };
 
+    /// <summary> The config of a gear slot (there is exactly one of each). </summary>
     public SlotConfig Get(ManagedSlot slot)
         => Slots.First(s => s.Slot == slot);
+
+    /// <summary> The slot a link points at, if it is still in this template. </summary>
+    public SlotConfig? Find(StageLink? link)
+        => link == null ? null : Slots.FirstOrDefault(s => s.Is(link));
+
+    /// <summary> Add a new Body (Mod) slot at the end of the unlocked slots. Body (Mod) slots only have Replace stages. </summary>
+    public SlotConfig AddBodyMod()
+    {
+        var instance = Slots.Where(s => s.IsBodyMod).Select(s => s.Instance).DefaultIfEmpty(0).Max() + 1;
+        var slot     = new SlotConfig { Slot = ManagedSlot.BodyMod, Instance = instance, Mode = StripMode.Replace };
+        Slots.Insert(Slots.Count(s => !s.Locked), slot);
+        return slot;
+    }
+
+    /// <summary> Remove a Body (Mod) slot, and every link that points at it. </summary>
+    public void RemoveBodyMod(SlotConfig slot)
+    {
+        if (!slot.IsBodyMod || !Slots.Remove(slot))
+            return;
+
+        foreach (var (_, link, clear) in AllLinks())
+            if (slot.Is(link))
+                clear();
+    }
+
+    /// <summary> The label shown for a slot. Body (Mod) slots get a number when the template has more than one, so links can tell them apart. </summary>
+    public string SlotName(SlotConfig slot)
+    {
+        if (!slot.IsBodyMod)
+            return slot.Slot.DisplayName();
+
+        var bodyMods = Slots.Where(s => s.IsBodyMod).ToList();
+        return bodyMods.Count > 1 ? $"{slot.Slot.DisplayName()} #{bodyMods.IndexOf(slot) + 1}" : slot.Slot.DisplayName();
+    }
 
     /// <summary> Unlocked slots first (in strip order), locked slots after them. Stable, so each group keeps its order. </summary>
     public void SortLockedLast()
@@ -309,14 +401,14 @@ public class StripTemplate
 
     /// <summary> Whether a link can be used right now: the partner slot is unlocked and has that step. </summary>
     public bool LinkActive(StageLink? link)
-        => link != null && Slots.FirstOrDefault(s => s.Slot == link.Slot) is { Locked: false } partner && partner.HasStep(link.Step);
+        => Find(link) is { Locked: false } partner && partner.HasStep(link!.Step);
 
     /// <summary> A stage of a slot was deleted: links to it are removed, links to later stages move up by one. </summary>
-    public void OnStageRemoved(ManagedSlot slot, int stage)
+    public void OnStageRemoved(SlotConfig slot, int stage)
     {
         foreach (var link in AllLinks())
         {
-            if (link.Holder.Slot != slot && link.Link.Slot == slot && link.Link.Step >= stage)
+            if (link.Holder != slot && slot.Is(link.Link) && link.Link.Step >= stage)
             {
                 if (link.Link.Step == stage)
                     link.Clear();
@@ -344,16 +436,16 @@ public class StripTemplate
         => step == StageLink.StripStep ? slot.StripLink : step >= 0 && step < slot.Stages.Count ? slot.Stages[step].Link : null;
 
     /// <summary> Whether linking (slot, step) to target would make a loop (target already waits, directly or not, on (slot, step)). </summary>
-    public bool WouldLoop(ManagedSlot slot, int step, StageLink target)
+    public bool WouldLoop(SlotConfig slot, int step, StageLink target)
     {
-        var seen    = new HashSet<(ManagedSlot, int)>();
+        var seen    = new HashSet<(ManagedSlot, int, int)>();
         var current = target;
-        while (current != null && seen.Add((current.Slot, current.Step)))
+        while (current != null && seen.Add((current.Slot, current.Instance, current.Step)))
         {
             if (current.Is(slot, step))
                 return true;
 
-            current = Slots.FirstOrDefault(s => s.Slot == current.Slot) is { } holder ? LinkOf(holder, current.Step) : null;
+            current = Find(current) is { } holder ? LinkOf(holder, current.Step) : null;
         }
 
         return current != null;
@@ -362,8 +454,33 @@ public class StripTemplate
     /// <summary> Make sure every managed slot appears exactly once (config files from older versions or hand edits). </summary>
     public void Normalize()
     {
+        // Gear slots: exactly once each, instance 0. Body (Mod) slots: any number, each with its own instance number, and only
+        // what Body (Mod) can do (Replace with Penumbra stages, never locked, no strip).
         var seen = new HashSet<ManagedSlot>();
-        Slots = Slots.Where(s => Enum.IsDefined(s.Slot) && seen.Add(s.Slot)).ToList();
+        var ids  = new HashSet<int>();
+        Slots = Slots.Where(s => s.IsBodyMod || (s.Slot.IsGear() && seen.Add(s.Slot))).ToList();
+        foreach (var slot in Slots)
+        {
+            if (!slot.IsBodyMod)
+            {
+                slot.Instance = 0;
+                continue;
+            }
+
+            if (slot.Instance <= 0 || !ids.Add(slot.Instance))
+            {
+                slot.Instance = Math.Max(1, ids.DefaultIfEmpty(0).Max() + 1);
+                ids.Add(slot.Instance);
+            }
+
+            slot.Locked     = false;
+            slot.Mode       = StripMode.Replace;
+            slot.FinalStrip = false;
+            slot.StripLink  = null;
+            foreach (var stage in slot.Stages.Where(st => st.Type == StageType.ItemSwap))
+                stage.Type = StageType.ModToggle;
+        }
+
         foreach (var slot in ManagedSlotExtensions.DefaultOrder.Where(s => !seen.Contains(s)))
             Slots.Add(new SlotConfig { Slot = slot });
         AutomationLinks = AutomationLinks.Where(l => l.Set.Length > 0 && l.Design.Length > 0)
@@ -372,8 +489,14 @@ public class StripTemplate
 
         // Drop links that point at their own slot or are broken. Loops are refused by the editor, and the controller never gets stuck on one.
         foreach (var (holder, link, clear) in AllLinks())
-            if (link.Slot == holder.Slot || !Enum.IsDefined(link.Slot) || link.Step < StageLink.StripStep)
+        {
+            if (link.Slot != ManagedSlot.BodyMod)
+                link.Instance = 0;
+
+            if (holder.Is(link) || Find(link) == null || link.Step < StageLink.StripStep)
                 clear();
+        }
+
         if (string.IsNullOrWhiteSpace(Name))
             Name = "Unnamed template";
     }
