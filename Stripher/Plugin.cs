@@ -23,6 +23,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
+    [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
 
     private const string CommandName = "/stripher";
 
@@ -34,6 +35,7 @@ public sealed class Plugin : IDalamudPlugin
     public GlamourerAutomationWatcher Automation { get; }
     public SyncedPlayerWatcher SyncWatcher { get; }
     public AdvancedDyePreview DyePreview { get; }
+    public StandardDyePreview StandardDyePreview { get; }
 
     public readonly WindowSystem WindowSystem = new("Stripher");
     private ConfigWindow ConfigWindow { get; }
@@ -62,7 +64,9 @@ public sealed class Plugin : IDalamudPlugin
         Controller.AutomationLinksInUse  = () => Configuration.Templates.Any(t => t.AutomationLinks.Count > 0);
 
         DyePreview = new AdvancedDyePreview(Glamourer, ObjectTable, ClientState, ChatGui, Log, () => Controller.SessionActive);
-        Controller.Paused = () => DyePreview.Active;
+        StandardDyePreview = new StandardDyePreview(Glamourer, ObjectTable, ClientState, ChatGui, Log,
+            () => Controller.SessionActive || DyePreview.Active);
+        Controller.Paused = () => DyePreview.Active || StandardDyePreview.Active;
 
         SyncWatcher = new SyncedPlayerWatcher(Configuration, Controller, PluginInterface, Framework, ObjectTable, ClientState, Notifications, Log);
 
@@ -78,14 +82,14 @@ public sealed class Plugin : IDalamudPlugin
                         + "/stripher resume → Re-arm after a panic (alias: /stripher unpanic).",
         });
 
-        PluginInterface.UiBuilder.Draw         += WindowSystem.Draw;
+        PluginInterface.UiBuilder.Draw         += DrawUi;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleConfigUi;
         PluginInterface.UiBuilder.OpenMainUi   += ToggleConfigUi;
     }
 
     public void Dispose()
     {
-        PluginInterface.UiBuilder.Draw         -= WindowSystem.Draw;
+        PluginInterface.UiBuilder.Draw         -= DrawUi;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleConfigUi;
         PluginInterface.UiBuilder.OpenMainUi   -= ToggleConfigUi;
         CommandManager.RemoveHandler(CommandName);
@@ -95,12 +99,20 @@ public sealed class Plugin : IDalamudPlugin
         SyncWatcher.Dispose();
         ConfigWindow.Dispose();
 
-        // Puts back the item you wore if you were editing a stage's advanced dyes.
+        // Puts back the item you wore if you were editing a stage's advanced dyes or previewing a dye.
+        StandardDyePreview.Dispose();
         DyePreview.Dispose();
 
         // Redresses if a session is active, so unloading the plugin never leaves you stripped.
         Controller.Dispose();
         Glamourer.Dispose();
+    }
+
+    private void DrawUi()
+    {
+        WindowSystem.Draw();
+        // A dye dropdown keeps its live preview going while it is drawn; once it isn't (closed, or the window closed), it ends.
+        StandardDyePreview.EndFrame();
     }
 
     private void OnCommand(string command, string args)

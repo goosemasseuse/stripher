@@ -687,13 +687,16 @@ public sealed class StripController : IDisposable
             {
                 var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, WriteFlags);
                 Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
-                if (ec == GlamourerEc.Success && AdvancedDyes.Count(stage.AdvancedDyes) > 0)
+                if (ec == GlamourerEc.Success)
                 {
-                    // After the item: Glamourer drops a slot's advanced dyes when its item changes, so they go on the new item.
+                    // After the item: Glamourer drops a slot's advanced dyes when its item or dye changes, so they go on the new item.
+                    // A stage without advanced dyes clears the slot's: Glamourer keeps them when the item and dyes stay the same (an
+                    // outfit already wearing the stage's item), and the stage should look the way it was set up.
                     var r = AdvancedDyes.Set(_glamourer, objectIndex, GlamourerKey, k => AdvancedDyes.IsForSlot(k, slot.Slot), stage.AdvancedDyes);
                     if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
                         Print($"Glamourer refused the advanced dyes of {slot.Slot.DisplayName()} stage {stageIndex + 1}: {r}.");
-                    s.AnyAdvancedDyes = true;
+                    if (r == GlamourerEc.Success)
+                        s.AnyAdvancedDyes = true;
                 }
 
                 break;

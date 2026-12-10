@@ -115,6 +115,19 @@ public sealed class AdvancedDyePreview : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// Remove the slot's advanced dyes on your character while editing (Ctrl + right-click on the palette button), so Glamourer's panel
+    /// shows the item without them. Saving afterwards saves none, unless new ones are made in Glamourer first.
+    /// </summary>
+    public GlamourerEc ClearLive()
+    {
+        if (!Active)
+            return GlamourerEc.NothingDone;
+
+        var slot = Slot;
+        return AdvancedDyes.Set(_glamourer, _objectIndex, 0, k => AdvancedDyes.IsForSlot(k, slot), null);
+    }
+
     /// <summary> The item in that slot right now, or null if Glamourer can't say. </summary>
     public SlotValue? CurrentItem()
         => Active ? CurrentItem(Slot) : null;

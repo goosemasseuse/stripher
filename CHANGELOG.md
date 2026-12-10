@@ -3,6 +3,22 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.1.14.3
+
+### New
+- **Dye preview on your character:** while a stage's dye dropdown is open, you wear the stage's item, and the dye under the mouse goes on it after a moment's pause, so you can see each dye before you pick. Closing the dropdown, by picking a dye or clicking elsewhere, puts that slot back the way it was. There is no preview during a strip session or while advanced dyes are being edited.
+
+### Changed
+- **Glamourer item swap stages look like Glamourer's equipment panel:** the item's icon is on the left, a square as tall as the item and dye rows together (an empty square when no item is picked, or for Smallclothes (NPC)). The item dropdown is as wide as the two dye dropdowns under it, and the palette button sits right after the dyes.
+- **Item dropdown uses model ids:** each item shows its model id in grey on the right, such as `194-4` for the Coeurl Beach Halter. It is the same id Glamourer shows in brackets in its item lists and Penumbra shows on its Changed Items tab. Search by name or model id: `194-4` or `(194-4)` finds that model, with exact matches first, and `194` finds every variant of model 194. The closed dropdown shows the model id after the name. Searching by the game's item id (the number used before) is gone; hover an item to see it.
+- **Standard dyes replace advanced dyes:** picking or removing a standard dye on a stage clears that stage's advanced dyes. The dye dropdown says so in yellow when the stage has some. The palette button starts from the stage's item with its current standard dyes, as before.
+- The **Strip Order** tab is now called **Strip Order (Templates)**, and the **Roles** tab is now **Role Types**. Every mention in the settings window and the docs uses the new names.
+- Text changes throughout the settings window (General, Template settings, automation links and Advanced tabs), and the docs now use the new names of the "Automatically switch strip templates when my Glamourer automation changes" and "Automatically PANIC Dress when a synced player can see me" options.
+
+### Fixed
+- **Ctrl + right-click on the palette button** now removes advanced dyes while you are editing them too. Before, it did nothing during an edit, even though the tooltip said to do it. During an edit it also takes them off the item you're wearing, so Glamourer's panel shows the item without them.
+- A stage without advanced dyes now clears any advanced dyes the slot already had. Before, if your outfit already wore that stage's item with the same dyes, Glamourer kept the outfit's advanced dyes on it. Redress still puts your outfit's own back.
+
 ## 0.1.14.2
 
 This takes Body (Mod) slots out again and keeps the other changes from 0.1.14 and 0.1.14.1.
