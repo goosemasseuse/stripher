@@ -22,6 +22,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private static readonly Vector4 Green  = new(0.4f, 0.9f, 0.4f, 1f);
     private static readonly Vector4 Red    = new(1f, 0.4f, 0.4f, 1f);
     private static readonly Vector4 Yellow = new(1f, 0.85f, 0.3f, 1f);
+    private static readonly Vector4 LightBlue = new(0.45f, 0.75f, 1f, 1f);
 
     private readonly Plugin _plugin;
     private readonly Configuration _config;
@@ -780,6 +781,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextWrapped("Switch to and use this template automatically when one of the designs configured below is detected as enabled in your character's Glamourer "
           + "automation set (i.e. if its first box ticked). If several linked designs are on in Glamourer, Stripher will pick the template which matches the highest enabled design in Glamourer. "
           + "Picking a template by hand still works until another Glamourer design change is detected.");
+        ImGui.Spacing();
 
         if (!_config.FollowGlamourerAutomation)
             ImGui.TextColored(Yellow, "Automatic switching is off (Advanced tab), so these links do nothing right now.");
@@ -797,7 +799,16 @@ public sealed class ConfigWindow : Window, IDisposable
         else
         {
             var top = watcher.EnabledDesigns.Count > 0 ? watcher.DesignName(watcher.EnabledDesigns[0]) : "none";
-            ImGui.TextUnformatted($"Current set: \"{watcher.EnabledSetName}\". Top design enabled: {top}");
+            // The labels in the normal color, the values in green.
+            ImGui.TextUnformatted("Current set:");
+            ImGui.SameLine();
+            ImGui.TextColored(Green, $"\"{watcher.EnabledSetName}\"");
+            ImGui.SameLine(0, 0);
+            ImGui.TextUnformatted(".");
+            ImGui.SameLine();
+            ImGui.TextUnformatted("Top design enabled:");
+            ImGui.SameLine();
+            ImGui.TextColored(Green, top);
         }
 
         for (var i = 0; i < t.AutomationLinks.Count; ++i)
@@ -1005,7 +1016,9 @@ public sealed class ConfigWindow : Window, IDisposable
             var stage = slot.Stages[s];
             ImGui.PushID(s);
             ImGui.Separator();
-            ImGui.TextUnformatted($"Stage {s + 1}");
+            // Colored so each stage's start stands out from the one above it.
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(LightBlue, $"Stage {s + 1}");
             ImGui.SameLine();
             ImGui.SetNextItemWidth(220);
             changed |= EnumCombo("##type", stage.Type, v => stage.Type = v, v => v switch
@@ -1016,7 +1029,11 @@ public sealed class ConfigWindow : Window, IDisposable
                 _                   => v.ToString(),
             });
             ImGui.SameLine();
-            if (ImGui.SmallButton("Remove"))
+            // The space before "Remove" keeps the trash icon from touching the word (Dalamud only leaves 3 px between them).
+            ImGui.PushStyleColor(ImGuiCol.Text, Red);
+            var remove = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Trash, " Remove##removeStage");
+            ImGui.PopStyleColor();
+            if (remove)
             {
                 slot.Stages.RemoveAt(s);
                 t.OnStageRemoved(slot.Slot, s);
@@ -1039,7 +1056,10 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.PopID();
         }
 
-        if (ImGui.Button("Add stage"))
+        ImGui.PushStyleColor(ImGuiCol.Text, Green);
+        var add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Stage##addStage");
+        ImGui.PopStyleColor();
+        if (add)
         {
             slot.Stages.Add(new ReplaceStage());
             changed = true;

@@ -3,6 +3,12 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.1.14.4
+
+### Changed
+- **Glamourer automation links:** there is a blank line between the explanation and the "Current set" line, and the current set's name and the top enabled design are shown in green.
+- **Replace stages:** each "Stage #" label is light blue, so it's easier to see where one stage ends and the next begins. The stage's **Remove** button now has a trash icon and is red, and **Add stage** is now **Add Stage**, with a plus icon, in green.
+
 ## 0.1.14.3
 
 ### New
