@@ -153,10 +153,15 @@ public class ReplaceStage
     /// <summary> If set, this stage waits for that step of another slot and happens in the same strip step. </summary>
     public StageLink? Link { get; set; }
 
+    /// <summary> Whether the item is one of Glamourer's "Smallclothes (NPC)" ids (see Configuration.SmallclothesId). </summary>
+    [JsonIgnore]
+    public bool IsSmallclothes
+        => ItemId is >= uint.MaxValue - 256ul - 14ul and <= uint.MaxValue - 256ul - 3ul;
+
     public string Describe()
         => Type switch
         {
-            StageType.ItemSwap  => $"Item {ItemId} (dye {Stain1}/{Stain2})",
+            StageType.ItemSwap  => IsSmallclothes ? "Smallclothes (NPC)" : $"Item {ItemId} (dye {Stain1}/{Stain2})",
             StageType.ModToggle => $"Mods: +[{string.Join(", ", EnableMods)}] -[{string.Join(", ", DisableMods)}]",
             StageType.ModOption => $"{OptionMod}: {OptionGroup} = {string.Join(", ", OptionValues)}",
             _                   => "?",
@@ -449,6 +454,67 @@ public class Configuration : IPluginConfiguration
     public int StepDebounceMs { get; set; } = 400;
 
     public bool ChatFeedback { get; set; } = true;
+
+    /// <summary> Go into panic mode as soon as a player synced through Lightless, PlayerSync or Snowcloak appears near you. </summary>
+    public bool PanicOnSyncedPlayer { get; set; }
+
+    /// <summary> Glamourer's "Smallclothes (NPC)" item exists for these slots only (Glamourer/Gui/Equipment/ItemCombo.cs, Slot.IsEquipment()). </summary>
+    public static bool HasSmallclothes(ManagedSlot slot)
+        => slot is ManagedSlot.Head or ManagedSlot.Body or ManagedSlot.Hands or ManagedSlot.Legs or ManagedSlot.Feet;
+
+    /// <summary> Glamourer's id for "Smallclothes (NPC)": uint.MaxValue - 256 - slot (Glamourer/Services/ItemManager.cs). Left ring maps to right ring. </summary>
+    public static ulong SmallclothesId(ManagedSlot slot)
+    {
+        var s = slot == ManagedSlot.LFinger ? (uint)ManagedSlot.RFinger : (uint)slot;
+        return uint.MaxValue - 256u - s;
+    }
+
+    // ---------------------------------------------------------------- Reset to Default, one tab at a time. Templates are never touched.
+
+    /// <summary> General tab, except the Enabled switch and panic state, which are states rather than settings. </summary>
+    public void ResetGeneral()
+    {
+        var d = new Configuration();
+        ThresholdMode             = d.ThresholdMode;
+        ThresholdPercent          = d.ThresholdPercent;
+        ThresholdStaticHp         = d.ThresholdStaticHp;
+        JitterEnabled             = d.JitterEnabled;
+        JitterPercent             = d.JitterPercent;
+        JitterStaticHp            = d.JitterStaticHp;
+        RedressAfterOutOfCombat   = d.RedressAfterOutOfCombat;
+        RedressOutOfCombatSeconds = d.RedressOutOfCombatSeconds;
+        RedressOnDeath            = d.RedressOnDeath;
+        RedressOnRespawn          = d.RedressOnRespawn;
+        RedressOnRevive           = d.RedressOnRevive;
+        ChatFeedback              = d.ChatFeedback;
+    }
+
+    public void ResetContentTypes()
+    {
+        var d = new Configuration();
+        EnabledContent     = d.EnabledContent;
+        ContentMultipliers = d.ContentMultipliers;
+    }
+
+    public void ResetRoles()
+    {
+        var d = new Configuration();
+        EnabledRoles    = d.EnabledRoles;
+        RoleMultipliers = d.RoleMultipliers;
+    }
+
+    public void ResetAdvanced()
+    {
+        var d = new Configuration();
+        Sequencing                = d.Sequencing;
+        StripTarget               = d.StripTarget;
+        KeepStripped              = d.KeepStripped;
+        FollowGlamourerAutomation = d.FollowGlamourerAutomation;
+        OutfitChangeDetection     = d.OutfitChangeDetection;
+        OutfitChangeSensitivity   = d.OutfitChangeSensitivity;
+        StepDebounceMs            = d.StepDebounceMs;
+        PanicOnSyncedPlayer       = d.PanicOnSyncedPlayer;
+    }
 
     public ThresholdSettings ThresholdFor(StripTemplate t)
         => t.UseDefaultThreshold

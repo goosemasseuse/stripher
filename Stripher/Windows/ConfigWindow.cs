@@ -79,7 +79,9 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (ImGui.BeginTabItem("General"))
         {
-            DrawGeneral();
+            DrawResettable("general", DrawGeneral, "General",
+                "This resets the damage threshold, jitter, redress options and chat messages. The Enabled switch is left as it is.",
+                _config.ResetGeneral);
             ImGui.EndTabItem();
         }
 
@@ -91,23 +93,73 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (ImGui.BeginTabItem("Content Types"))
         {
-            DrawContent();
+            DrawResettable("content", DrawContent, "Content Types", "Every content type will be ticked again, with every multiplier at x1.",
+                _config.ResetContentTypes);
             ImGui.EndTabItem();
         }
 
         if (ImGui.BeginTabItem("Roles"))
         {
-            DrawRoles();
+            DrawResettable("roles", DrawRoles, "Roles", "Every role will be ticked again, with every multiplier at x1.", _config.ResetRoles);
             ImGui.EndTabItem();
         }
 
         if (ImGui.BeginTabItem("Advanced"))
         {
-            DrawAdvanced();
+            DrawResettable("advanced", DrawAdvanced, "Advanced",
+                "This resets sequencing, strip target, keep stripped, automation switching, outfit change detection, step spacing "
+              + "and the synced player panic (back to off).", () =>
+                {
+                    _config.ResetAdvanced();
+                    if (_config.FollowGlamourerAutomation)
+                        _plugin.Automation.Reevaluate();
+                });
             ImGui.EndTabItem();
         }
 
         ImGui.EndTabBar();
+    }
+
+    // ------------------------------------------------------------------ reset to default
+
+    /// <summary>
+    /// A tab's content with a "Reset to Default" button pinned to its bottom left corner. The content scrolls above the button, so the
+    /// button is in the same place on every tab. Clicking it only opens a confirmation; nothing changes until "Reset" is clicked there.
+    /// Strip templates are never reset.
+    /// </summary>
+    private void DrawResettable(string id, System.Action draw, string tabName, string whatChanges, System.Action reset)
+    {
+        if (ImGui.BeginChild($"##{id}Body", new Vector2(0, -ImGui.GetFrameHeightWithSpacing()), false))
+            draw();
+        ImGui.EndChild();
+
+        var popup = $"Reset {tabName} to default?###{id}ResetConfirm";
+        if (ImGui.Button($"Reset to Default##{id}Reset"))
+            ImGui.OpenPopup(popup);
+        Tooltip($"Put every setting on the {tabName} tab back to its default. Asks first. Your strip templates are never changed.");
+
+        ImGui.SetNextWindowPos(ImGui.GetWindowPos() + ImGui.GetWindowSize() / 2, ImGuiCond.Appearing, new Vector2(0.5f, 0.5f));
+        if (!ImGui.BeginPopupModal(popup, ImGuiWindowFlags.AlwaysAutoResize))
+            return;
+
+        ImGui.PushTextWrapPos(420 * ImGuiHelpers.GlobalScale);
+        ImGui.TextUnformatted($"Reset the {tabName} tab to its defaults?");
+        ImGui.TextUnformatted(whatChanges);
+        ImGui.TextColored(Yellow, "Your strip templates are not changed. This can't be undone.");
+        ImGui.PopTextWrapPos();
+        ImGui.Spacing();
+        if (ImGui.Button("Reset", new Vector2(120 * ImGuiHelpers.GlobalScale, 0)))
+        {
+            reset();
+            _config.Save();
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("Cancel", new Vector2(120 * ImGuiHelpers.GlobalScale, 0)) || ImGui.IsKeyPressed(ImGuiKey.Escape))
+            ImGui.CloseCurrentPopup();
+
+        ImGui.EndPopup();
     }
 
     // ------------------------------------------------------------------ status
@@ -158,8 +210,9 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (c.SessionActive)
         {
-            ImGui.TextUnformatted(
-                $"Session ({c.SessionTemplateName}): {c.Accumulated:F0} / {c.CurrentThreshold:F0} HP, {c.StepsTaken} step(s) done{(c.PendingSteps > 0 ? $", {c.PendingSteps} queued" : string.Empty)}{(c.SessionComplete ? ", fully stripped" : string.Empty)}");
+            ImGui.TextUnformatted(c.SessionComplete
+                ? $"Session ({c.SessionTemplateName}): fully stripped after {c.StepsTaken} step(s). Damage no longer counts until you redress."
+                : $"Session ({c.SessionTemplateName}): {c.Accumulated:F0} / {c.CurrentThreshold:F0} HP, {c.StepsTaken} step(s) done{(c.PendingSteps > 0 ? $", {c.PendingSteps} queued" : string.Empty)}");
             if (ImGui.Button("Redress now"))
                 c.CommandRedress();
             ImGui.SameLine();
@@ -986,18 +1039,28 @@ public sealed class ConfigWindow : Window, IDisposable
         return changed;
     }
 
+    /// <summary> Glamourer's name for its NPC underwear item (Glamourer/Services/ItemManager.cs, SmallClothesNpc). </summary>
+    private const string SmallclothesName = "Smallclothes (NPC)";
+
     private bool DrawItemStage(ManagedSlot slot, ReplaceStage stage)
     {
-        var changed = false;
-        var name    = ItemName(stage.ItemId);
-        ImGui.TextUnformatted($"Item: {stage.ItemId} {name}");
-
-        var id = (int)Math.Min(stage.ItemId, int.MaxValue);
-        ImGui.SetNextItemWidth(150);
-        if (ImGui.InputInt("Item ID", ref id))
+        var changed      = false;
+        var smallclothes = Configuration.HasSmallclothes(slot) && stage.ItemId == Configuration.SmallclothesId(slot);
+        if (smallclothes)
         {
-            stage.ItemId = (ulong)Math.Max(0, id);
-            changed      = true;
+            ImGui.TextUnformatted($"Item: {SmallclothesName}");
+        }
+        else
+        {
+            ImGui.TextUnformatted($"Item: {stage.ItemId} {ItemName(stage.ItemId)}");
+
+            var id = (int)Math.Min(stage.ItemId, int.MaxValue);
+            ImGui.SetNextItemWidth(150);
+            if (ImGui.InputInt("Item ID", ref id))
+            {
+                stage.ItemId = (ulong)Math.Max(0, id);
+                changed      = true;
+            }
         }
 
         // Each stage keeps its own search text, and the results list is drawn right under that stage's box.
@@ -1010,21 +1073,28 @@ public sealed class ConfigWindow : Window, IDisposable
 
         if (search.Length >= 3)
         {
-            var matches = EquipItemsFor(slot)
+            // Glamourer's own "Smallclothes (NPC)" item is listed first when it matches, like in Glamourer's item list. Only Head,
+            // Body, Hands, Legs and Feet have it (Glamourer/Gui/Equipment/ItemCombo.cs). It isn't in the game's Item sheet.
+            var matches = new List<(ulong Id, string Label)>();
+            if (Configuration.HasSmallclothes(slot) && SmallclothesName.Contains(search, StringComparison.OrdinalIgnoreCase))
+                matches.Add((Configuration.SmallclothesId(slot), SmallclothesName));
+            matches.AddRange(EquipItemsFor(slot)
                 .Where(i => i.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
                 .Take(30)
-                .ToList();
+                .Select(i => ((ulong)i.Id, $"{i.Name} ({i.Id})")));
             if (matches.Count == 0)
             {
                 ImGui.TextDisabled("No matching item for this slot.");
             }
             else if (ImGui.BeginChild("##results", new Vector2(350, Math.Min(matches.Count, 8) * ImGui.GetTextLineHeightWithSpacing() + 8), true))
             {
-                foreach (var (itemId, itemName, _) in matches)
+                foreach (var (itemId, label) in matches)
                 {
-                    if (ImGui.Selectable($"{itemName} ({itemId})##{itemId}", stage.ItemId == itemId))
+                    if (ImGui.Selectable($"{label}##{itemId}", stage.ItemId == itemId))
                     {
                         stage.ItemId = itemId;
+                        if (itemId == Configuration.SmallclothesId(slot))
+                            (stage.Stain1, stage.Stain2) = ((byte)0, (byte)0);
                         _itemSearch.Remove(stage);
                         changed = true;
                     }
@@ -1033,6 +1103,12 @@ public sealed class ConfigWindow : Window, IDisposable
 
             if (matches.Count > 0)
                 ImGui.EndChild();
+        }
+
+        if (smallclothes)
+        {
+            ImGui.TextDisabled("Smallclothes can't be dyed.");
+            return changed;
         }
 
         // Like Glamourer's equipment panel: one dropdown per dye channel the item has.
@@ -1307,15 +1383,54 @@ public sealed class ConfigWindow : Window, IDisposable
 
     /// <summary> A x0.1 to x10 slider. Logarithmic, so x1 sits in the middle and small values are as easy to pick as large ones. </summary>
     private static bool MultiplierSlider(ref float value)
-    {
-        ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
-        var v = value;
-        if (!ImGui.SliderFloat("##multiplier", ref v, Configuration.MinMultiplier, Configuration.MaxMultiplier, "x%.2f",
-                ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp))
-            return false;
+        => SliderWithInput("##multiplier", ref value, Configuration.MinMultiplier, Configuration.MaxMultiplier, "x%.2f", "%.2f",
+            ImGuiSliderFlags.Logarithmic, 200);
 
-        value = Math.Clamp(v, Configuration.MinMultiplier, Configuration.MaxMultiplier);
-        return true;
+    /// <summary>
+    /// A slider with a number box right after it. Both show the same value: drag the slider or type a number in the box. A typed
+    /// number is kept inside the slider's range. ImGui keeps the box's own text while you type in it, so the clamping only shows
+    /// once you leave the box.
+    /// </summary>
+    private static bool SliderWithInput(string label, ref float value, float min, float max, string sliderFormat, string inputFormat,
+        ImGuiSliderFlags flags = ImGuiSliderFlags.None, float sliderWidth = 0)
+    {
+        var changed = false;
+        ImGui.PushID(label);
+        var boxWidth = 70 * ImGuiHelpers.GlobalScale;
+        var spacing  = ImGui.GetStyle().ItemInnerSpacing.X;
+
+        // Without a given width, the pair takes the width a lone slider would have, so the labels still line up with other rows.
+        var pairWidth = sliderWidth > 0 ? sliderWidth * ImGuiHelpers.GlobalScale : ImGui.CalcItemWidth();
+        ImGui.SetNextItemWidth(Math.Max(50 * ImGuiHelpers.GlobalScale, pairWidth - boxWidth - spacing));
+        var v = value;
+        if (ImGui.SliderFloat("##slider", ref v, min, max, sliderFormat, flags | ImGuiSliderFlags.AlwaysClamp))
+        {
+            value   = Math.Clamp(v, min, max);
+            changed = true;
+        }
+
+        ImGui.SameLine(0, spacing);
+        ImGui.SetNextItemWidth(boxWidth);
+        var typed = value;
+        if (ImGui.InputFloat("##input", ref typed, 0f, 0f, inputFormat) && float.IsFinite(typed))
+        {
+            value   = Math.Clamp(typed, min, max);
+            changed = true;
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip($"Type a value from {min:0.##} to {max:0.##}.");
+
+        // The label after both, like a normal slider's.
+        var text = label.Split("##")[0];
+        if (text.Length > 0)
+        {
+            ImGui.SameLine(0, spacing);
+            ImGui.TextUnformatted(text);
+        }
+
+        ImGui.PopID();
+        return changed;
     }
 
     private static string CategoryName(ContentCategory c)
@@ -1389,6 +1504,30 @@ public sealed class ConfigWindow : Window, IDisposable
 
         Help("If one big hit crosses several thresholds, the steps are queued and applied this far apart, so sync plugins are not spammed.");
 
+        ImGui.Spacing();
+        var syncPanic = _config.PanicOnSyncedPlayer;
+        if (ImGui.Checkbox("Panic when a synced player can see me", ref syncPanic))
+        {
+            _config.PanicOnSyncedPlayer = syncPanic;
+            changed                     = true;
+        }
+
+        Help("Checks every second whether Lightless, PlayerSync or Snowcloak is syncing anyone around you (a paired player who is "
+          + "loaded near you, so they would see your Glamourer look). As soon as a new one shows up, Stripher redresses you and goes "
+          + "into PANIC mode, with a chat message and a notification. After /stripher resume, the synced players already around you "
+          + "don't trigger it again; the next one to arrive does.");
+
+        if (_config.PanicOnSyncedPlayer)
+        {
+            var w = _plugin.SyncWatcher;
+            ImGui.Indent();
+            if (w.Responding.Count == 0)
+                ImGui.TextColored(Yellow, "No supported sync plugin is answering (Lightless, PlayerSync, Snowcloak). Nothing to watch.");
+            else
+                ImGui.TextDisabled($"Watching: {string.Join(", ", w.Responding)}. Synced players around you now: {w.SyncedPlayersNearby}.");
+            ImGui.Unindent();
+        }
+
         if (changed)
             _config.Save();
     }
@@ -1409,7 +1548,7 @@ public sealed class ConfigWindow : Window, IDisposable
         if (v.Mode == ThresholdMode.PercentOfMaxHp)
         {
             var pct = v.Percent;
-            if (ImGui.SliderFloat("% of max HP", ref pct, 1f, 200f, "%.0f%%"))
+            if (SliderWithInput("% of max HP", ref pct, 1f, 200f, "%.0f%%", "%.1f"))
             {
                 v       = v with { Percent = pct };
                 changed = true;
@@ -1439,7 +1578,7 @@ public sealed class ConfigWindow : Window, IDisposable
             if (v.Mode == ThresholdMode.PercentOfMaxHp)
             {
                 var j = v.JitterPercent;
-                if (ImGui.SliderFloat("Jitter band (+/- %)", ref j, 0f, 50f, "%.0f%%"))
+                if (SliderWithInput("Jitter band (+/- %)", ref j, 0f, 50f, "%.0f%%", "%.1f"))
                 {
                     v       = v with { JitterPercent = j };
                     changed = true;

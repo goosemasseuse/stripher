@@ -1,6 +1,6 @@
 # Publishes a release when you push a tag like v0.1.4:
 #   1. builds the plugin,
-#   2. creates a GitHub release with the plugin zip (latest.zip) attached,
+#   2. creates a GitHub release with the plugin zip (latest.zip) attached, and that version's section of CHANGELOG.md as its notes,
 #   3. updates repo.json on main, which is the file Dalamud reads when people add this repo as a custom plugin repository.
 name: Release
 
@@ -36,10 +36,34 @@ jobs:
       - name: Build
         run: dotnet build --configuration Release
 
+      # The release notes are only this version's section of CHANGELOG.md (from its "## 0.1.13" heading up to the next "## "
+      # heading), never the whole file. If CHANGELOG.md has no section for this version, GitHub's own generated notes are used.
       - name: Create GitHub release
         run: |
-          $zip = ".\Stripher\bin\x64\Release\Stripher\latest.zip"
-          gh release create "${{ github.ref_name }}" $zip --title "Stripher ${{ github.ref_name }}" --generate-notes
+          $zip     = ".\Stripher\bin\x64\Release\Stripher\latest.zip"
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          $heading = '^##\s+\[?v?' + [regex]::Escape($version) + '\]?(\s|$)'
+          $notes   = @()
+          $inside  = $false
+          if (Test-Path CHANGELOG.md) {
+            foreach ($line in Get-Content CHANGELOG.md -Encoding utf8) {
+              if ($line -match '^##\s') {
+                if ($inside) { break }
+                $inside = $line -match $heading
+                continue
+              }
+              if ($inside) { $notes += $line }
+            }
+          }
+
+          $body = ($notes -join "`n").Trim()
+          if ($body.Length -gt 0) {
+            Set-Content -Path release-notes.md -Value $body -Encoding utf8NoBOM
+            gh release create "${{ github.ref_name }}" $zip --title "Stripher ${{ github.ref_name }}" --notes-file release-notes.md
+          } else {
+            Write-Host "No '## $version' section in CHANGELOG.md, using GitHub's generated notes."
+            gh release create "${{ github.ref_name }}" $zip --title "Stripher ${{ github.ref_name }}" --generate-notes
+          }
 
       - name: Update repo.json on main
         run: |

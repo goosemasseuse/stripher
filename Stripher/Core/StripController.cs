@@ -180,14 +180,15 @@ public sealed class StripController : IDisposable
         Redress("manual redress", silent: false);
     }
 
-    public void CommandPanic()
+    /// <param name="message"> What to print instead of the usual panic message (the synced player panic uses its own). </param>
+    public void CommandPanic(string? message = null)
     {
         _config.Panicked = true;
         _config.Save();
         _pending = null;
         if (_session != null)
             Redress("panic", silent: true);
-        Print("PANIC: redressed and disarmed. Nothing will be stripped until /stripher resume.");
+        Print(message ?? "PANIC: redressed and disarmed. Nothing will be stripped until /stripher resume.");
     }
 
     public void CommandResume()
@@ -383,6 +384,12 @@ public sealed class StripController : IDisposable
             return;
 
         var s = _session!;
+
+        // Nothing left to take off: stop counting, so the session doesn't keep queuing empty steps for the rest of the fight
+        // (0.1.12 and older kept counting, queued a step at every threshold and threw it away again).
+        if (MarkCompleteIfDone(s))
+            return;
+
         s.Accumulator += damage;
         while (s.Accumulator >= s.Threshold)
         {
@@ -608,6 +615,26 @@ public sealed class StripController : IDisposable
         {
             _selfWriting = false;
         }
+
+        // Say "Fully stripped" right after the last piece, not at the next threshold.
+        MarkCompleteIfDone(s);
+    }
+
+    /// <summary> True once every slot's queue is empty and the weapon is done. Marks the session complete (once) and drops any queued steps. </summary>
+    private bool MarkCompleteIfDone(Session s)
+    {
+        if (s.Slots.Any(r => r.Queue.Count > 0) || !s.WeaponDone)
+            return false;
+
+        s.PendingSteps = 0;
+        s.Accumulator  = 0;
+        if (!s.Complete)
+        {
+            s.Complete = true;
+            Print("Fully stripped.");
+        }
+
+        return true;
     }
 
     // ---------------------------------------------------------------- actions
@@ -628,12 +655,8 @@ public sealed class StripController : IDisposable
         Report(ec, $"strip {slot.DisplayName()}");
     }
 
-    /// <summary> Glamourer's id for "Smallclothes (NPC)": uint.MaxValue - 256 - slot (Glamourer/Services/ItemManager.cs). Left ring maps to right ring. </summary>
     private static ulong SmallclothesId(ManagedSlot slot)
-    {
-        var s = slot == ManagedSlot.LFinger ? (uint)ManagedSlot.RFinger : (uint)slot;
-        return uint.MaxValue - 256u - s;
-    }
+        => Configuration.SmallclothesId(slot);
 
     /// <summary> Glamourer's id for "Nothing": uint.MaxValue - 128 - slot (Glamourer/Services/ItemManager.cs). </summary>
     private static ulong NothingId(ManagedSlot slot)

@@ -22,6 +22,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IChatGui ChatGui { get; private set; } = null!;
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
 
     private const string CommandName = "/stripher";
 
@@ -31,6 +32,7 @@ public sealed class Plugin : IDalamudPlugin
     public ContentClassifier Content { get; }
     public StripController Controller { get; }
     public GlamourerAutomationWatcher Automation { get; }
+    public SyncedPlayerWatcher SyncWatcher { get; }
 
     public readonly WindowSystem WindowSystem = new("Stripher");
     private ConfigWindow ConfigWindow { get; }
@@ -58,6 +60,8 @@ public sealed class Plugin : IDalamudPlugin
         Controller.AutomationReloadCount = () => Automation.ReloadCount;
         Controller.AutomationLinksInUse  = () => Configuration.Templates.Any(t => t.AutomationLinks.Count > 0);
 
+        SyncWatcher = new SyncedPlayerWatcher(Configuration, Controller, PluginInterface, Framework, ObjectTable, ClientState, Notifications, Log);
+
         ConfigWindow = new ConfigWindow(this, DataManager);
         WindowSystem.AddWindow(ConfigWindow);
 
@@ -84,6 +88,7 @@ public sealed class Plugin : IDalamudPlugin
 
         WindowSystem.RemoveAllWindows();
         Automation.Dispose();
+        SyncWatcher.Dispose();
         ConfigWindow.Dispose();
 
         // Redresses if a session is active, so unloading the plugin never leaves you stripped.

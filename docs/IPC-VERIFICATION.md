@@ -55,7 +55,18 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 | Which set is in effect | `AutoDesignManager.UpdateEnabled`: enabled sets by primary identifier (first one wins), then secondary identifiers by descending priority. Stripher does the same for your character's name and home world. |
 | Dye list | The `Stain` sheet, filtered to `Color != 0` with a name, like `Penumbra.GameData/DataContainers/DictStain.cs`. Colors use the same RGB-to-ImGui swap as `Penumbra.GameData/Structs/Stain.cs` (`SeColorToRgba`). The dropdown copies the look of `Glamourer/Gui/Equipment/GlamourerColorCombo.cs`. |
 
+## Sync plugins (synced player panic, 0.1.13)
+
+| What | Finding | Source |
+|---|---|---|
+| PlayerSync | Registers `PlayerSync.GetHandledAddresses` (and the old `MareSynchronos.GetHandledAddresses`), a `Func<List<nint>>`: the addresses of every `GameObjectHandler` that is not an owned object, which are the visible paired players (`PairHandler` creates one when a pair becomes visible). Returns an empty list off the framework thread. | universalconquistador/MareSynchronosClient `PlayerSync/Interop/Ipc/IpcProvider.cs`, `PlayerData/Handlers/PairHandler.cs` |
+| Snowcloak | Registers `Snowcloak.GetHandledAddresses`, same type and same meaning. | Eauldane/SnowcloakClient `Snowcloak/Interop/Ipc/IpcProvider.cs` |
+| Lightless | Registers `LightlessSync.GetHandledAddresses`, same type: every `GameObjectHandler` that isn't player related (your own character, minion, pet). Besides paired players (`PairHandler`), it also lists GPose actors that character data was loaded onto (`CharaDataCharacterHandler.TryCreateGameObjectHandler`), so Stripher only counts addresses that are player characters in object table slots 0-199 (`IObjectTable.PlayerObjects`); GPose actors live in slots 200 and up. | LightlessClient (master, zip from the user) `LightlessSync/Interop/Ipc/IpcProvider.cs`, `PlayerData/Handlers/PairHandler.cs`; goatcorp/Dalamud `IObjectTable.cs` |
+| Notification | `INotificationManager.AddNotification(Notification)`, `NotificationType.Warning`. | goatcorp/Dalamud `Dalamud/Plugin/Services/INotificationManager.cs` |
+| Smallclothes (NPC) | `ItemManager.SmallclothesId(slot) = uint.MaxValue - 256 - slot`, offered only for equipment slots (Head, Body, Hands, Legs, Feet: `Slot.IsEquipment()` in `ItemCombo.GetItems`). Its `EquipItem` has no dye flags, so it can't be dyed. | Ottermandias/Glamourer `Glamourer/Services/ItemManager.cs`, `Glamourer/Gui/Equipment/ItemCombo.cs` |
+
 ## Not verifiable from source (needs an in-game test)
+
 
 - That Stripher picks up an automation switch in time. From source: `AutoDesignManager.Save` uses `SaveService.DelaySave`, and Luna's `StandardDelay` is 10 seconds in release builds (2 in debug), so the file changes about 10 seconds after the switch. After a new outfit mid-fight, Stripher waits up to 12 seconds (checking every 0.5 s) before restarting.
 
