@@ -2,7 +2,7 @@
 <!-- Same structure as goatcorp/SamplePlugin (Dalamud.NET.Sdk 15 / API 15). -->
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.1.11.1</Version>
+    <Version>0.1.12</Version>
     <Author>Foxxy (goosemasseuse)</Author>
     <Name>Stripher</Name>
     <Punchline>Auto strip as you "take damage" to your Glamourer outfit in combat.</Punchline>

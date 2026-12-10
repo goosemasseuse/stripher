@@ -279,7 +279,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextUnformatted("When gear comes back");
         ImGui.TextDisabled("Manual: /stripher redress (or /stripher panic) always works.");
         var ooc = _config.RedressAfterOutOfCombat;
-        if (ImGui.Checkbox("Also redress after being out of combat for", ref ooc))
+        if (ImGui.Checkbox("Redress after being out of combat for", ref ooc))
         {
             _config.RedressAfterOutOfCombat = ooc;
             changed                         = true;
@@ -298,31 +298,33 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         var death = _config.RedressOnDeath;
-        if (ImGui.Checkbox("Also redress when you die (covers wipes)", ref death))
+        if (ImGui.Checkbox("Redress when you die (covers wipes)", ref death))
         {
             _config.RedressOnDeath = death;
             changed                = true;
         }
 
         var respawn = _config.RedressOnRespawn;
-        if (ImGui.Checkbox("Also redress when you respawn", ref respawn))
+        if (ImGui.Checkbox("Redress when you respawn", ref respawn))
         {
             _config.RedressOnRespawn = respawn;
             changed                  = true;
         }
 
-        Help("When you come back to life somewhere else: returning to the starting point of a duty, or a PvP respawn. "
-          + "Stripher counts it as a respawn if you come back more than 5 yalms from where you died, or after a loading screen.");
+        Help("When you come back to life by yourself: returning to the starting point of a duty, a release after a wipe, "
+          + "or any return in PvP (including the Wolves' Den revive button). Stripher counts it as a respawn when you come back "
+          + "without Weakness or Brink of Death, unless it looks like a healer limit break (see below).");
 
         var revive = _config.RedressOnRevive;
-        if (ImGui.Checkbox("Also redress when someone revives you", ref revive))
+        if (ImGui.Checkbox("Redress when someone revives you", ref revive))
         {
             _config.RedressOnRevive = revive;
             changed                 = true;
         }
 
-        Help("When a healer raises you where you fell. With \"when you die\" on, you are already dressed by then, so these two only "
-          + "matter when it is off.");
+        Help("When someone raises you with a spell, which always leaves you with Weakness or Brink of Death, or with the healer "
+          + "limit break, which revives you on the spot (within 5 yalms of where you died, no loading screen). "
+          + "With \"when you die\" on, you are already dressed by then, so these two only matter when it is off.");
 
         var chat = _config.ChatFeedback;
         if (ImGui.Checkbox("Chat message for every step", ref chat))

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Plugin.Services;
 using Stripher.Ipc;
 
@@ -48,21 +49,32 @@ public sealed class StripController : IDisposable
     private uint     _prevMaxHp;
     private DateTime? _outOfCombatSince;
 
-    // Death tracking, to tell a respawn (you come back somewhere else) from a revive (raised where you fell).
-    private bool                 _wasDead;
+    // Death tracking, to tell a respawn (you come back by yourself) from a revive (someone raised you).
+    private bool                    _wasDead;
     private System.Numerics.Vector3 _deathPosition;
-    private uint                 _deathTerritory;
-    private bool                 _transitionWhileDead;
+    private uint                    _deathTerritory;
+    private bool                    _deathInPvp;
+    private bool                    _transitionWhileDead;
+    private bool                    _raiseSeenWhileDead;
 
-    private bool _raiseSeenWhileDead;
+    /// <summary> Weakness / Brink of Death time left on the last frame you were dead, or -1 if you did not have it then. </summary>
+    private float _weaknessWhileDead = -1;
+    private float _brinkWhileDead    = -1;
 
-    /// <summary> Coming back within this distance of where you died, without a Raise offer, is a revive (healer limit break). </summary>
+    /// <summary> When you came back to life, while Stripher waits to see whether Weakness or Brink of Death arrives. </summary>
+    private DateTime? _returnedAt;
+
+    /// <summary> How long after coming back to life Stripher waits for Weakness / Brink of Death before deciding it was a respawn. </summary>
+    private const double ReturnGraceSeconds = 3;
+
+    /// <summary> Coming back within this distance of where you died, with no loading screen and no Weakness, is a healer limit break. </summary>
     private const float RespawnDistance = 5f;
 
-    /// <summary> A raise teleports you to the healer (30-yalm cast range); this leaves room for the healer moving afterwards. </summary>
-    private const float RaiseTeleportDistance = 60f;
+    // Status sheet rows (xivapi/ffxiv-datamining csv/en/Status.csv), the same in every client language.
+    private const uint StatusWeakness     = 43;
+    private const uint StatusBrinkOfDeath = 44;
 
-    /// <summary> Set by the plugin: the Status sheet rows named "Raise", the offer a dead player gets from a raise spell. </summary>
+    /// <summary> Set by the plugin: the Status sheet rows named "Raise". Only logged; a Raise offer alone no longer decides anything. </summary>
     public IReadOnlySet<uint> RaiseStatusIds { get; set; } = new HashSet<uint>();
 
     /// <summary> Your current role, or null for jobs without one (crafters, gatherers) or when not logged in. </summary>
@@ -229,38 +241,60 @@ public sealed class StripController : IDisposable
         var dead = player.IsDead || player.CurrentHp == 0 || _condition[ConditionFlag.Unconscious];
         var transitioning = _condition[ConditionFlag.BetweenAreas] || _condition[ConditionFlag.BetweenAreas51];
 
-        // Death and coming back. Dalamud has no respawn or raise flag (Game/ClientState/Conditions/ConditionFlag.cs), so:
-        // - A raise spell gives the dead player the "Raise" status (the accept offer) and, once accepted, teleports them to the
-        //   healer, who cast from up to 30 yalms away. So: a Raise offer seen while dead, and coming back nearby, is a revive.
-        // - The healer limit break gives no offer and no teleport, so coming back on the spot is a revive too.
-        // - Anything else (a loading screen, another zone, coming back far away) is a respawn: return to the starting point, PvP.
+        // Death and coming back. Dalamud has no respawn or raise flag (Game/ClientState/Conditions/ConditionFlag.cs), so Stripher
+        // works it out from status effects, which are numbered the same in every client language:
+        // - A raise spell revives you with Weakness (status 43), or Brink of Death (44) if you still had Weakness. Respawning does
+        //   not give it (consolegameswiki "Weakness"). So Weakness or Brink of Death arriving as you come back is a revive.
+        // - PvP has no raise actions (no Action row with IsPvP that resurrects), so in PvP every return is a respawn. That includes
+        //   the Wolves' Den revive button, which shows "Raise" and "Transcendent" but no Weakness.
+        // - The healer limit break revives without Weakness (consolegameswiki "Pulse of Life"), on the spot. So outside PvP,
+        //   coming back within 5 yalms of where you died, in the same zone and with no loading screen, is a revive too.
+        // - Anything else is a respawn: returning to the starting point, or a release after a wipe.
         if (dead)
         {
+            if (_returnedAt != null)
+                FinishReturn(player, weakness: false); // died again before the wait was over
+
             if (!_wasDead)
             {
                 _wasDead             = true;
                 _deathPosition       = player.Position;
                 _deathTerritory      = _clientState.TerritoryType;
+                _deathInPvp          = _content.Current == ContentCategory.PvP;
                 _transitionWhileDead = false;
                 _raiseSeenWhileDead  = false;
+                _log.Information($"Death: territory {_deathTerritory}, PvP {_deathInPvp}.");
             }
 
             _transitionWhileDead |= transitioning;
-            if (RaiseStatusIds.Count > 0)
-                foreach (var status in player.StatusList)
-                    if (RaiseStatusIds.Contains(status.StatusId))
-                        _raiseSeenWhileDead = true;
+            _weaknessWhileDead    = -1;
+            _brinkWhileDead       = -1;
+            foreach (var status in player.StatusList)
+            {
+                if (RaiseStatusIds.Contains(status.StatusId))
+                    _raiseSeenWhileDead = true;
+                else if (status.StatusId == StatusWeakness)
+                    _weaknessWhileDead = status.RemainingTime;
+                else if (status.StatusId == StatusBrinkOfDeath)
+                    _brinkWhileDead = status.RemainingTime;
+            }
         }
-        else if (_wasDead && !transitioning)
+        else
         {
-            _wasDead = false;
-            var distance = System.Numerics.Vector3.Distance(player.Position, _deathPosition);
-            var revive = !_transitionWhileDead
-             && _clientState.TerritoryType == _deathTerritory
-             && (distance <= RespawnDistance || _raiseSeenWhileDead && distance <= RaiseTeleportDistance);
-            var respawn = !revive;
-            if (_session != null && (respawn ? _config.RedressOnRespawn : _config.RedressOnRevive))
-                Redress(respawn ? "you respawned" : "you were revived", silent: false);
+            if (_wasDead)
+            {
+                _wasDead    = false;
+                _returnedAt = DateTime.UtcNow;
+            }
+
+            if (_returnedAt is { } returnedAt)
+            {
+                _transitionWhileDead |= transitioning;
+                if (NewWeaknessOrBrink(player))
+                    FinishReturn(player, weakness: true);
+                else if (!transitioning && (_deathInPvp || (DateTime.UtcNow - returnedAt).TotalSeconds >= ReturnGraceSeconds))
+                    FinishReturn(player, weakness: false);
+            }
         }
 
         // Redress modes.
@@ -698,6 +732,43 @@ public sealed class StripController : IDisposable
         }
 
         Print($"Glamourer refused to {what}: {ec}.");
+    }
+
+    // ---------------------------------------------------------------- respawn or revive
+
+    /// <summary> True if Weakness or Brink of Death is on you now and was not there (or had less time left) while you were dead. </summary>
+    private bool NewWeaknessOrBrink(IPlayerCharacter player)
+    {
+        foreach (var status in player.StatusList)
+        {
+            var before = status.StatusId switch
+            {
+                StatusWeakness     => _weaknessWhileDead,
+                StatusBrinkOfDeath => _brinkWhileDead,
+                _                  => float.NaN,
+            };
+            if (float.IsNaN(before))
+                continue;
+            if (before < 0 || status.RemainingTime > before + 1)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary> Decides whether the return to life that started at <see cref="_returnedAt"/> was a revive or a respawn. </summary>
+    private void FinishReturn(IPlayerCharacter player, bool weakness)
+    {
+        _returnedAt = null;
+        var distance   = System.Numerics.Vector3.Distance(player.Position, _deathPosition);
+        var sameZone   = _clientState.TerritoryType == _deathTerritory;
+        var limitBreak = !_deathInPvp && !_transitionWhileDead && sameZone && distance <= RespawnDistance;
+        var revive     = weakness || limitBreak;
+        _log.Information($"Back to life: {(revive ? "revive" : "respawn")} (new Weakness/Brink {weakness}, PvP {_deathInPvp}, "
+                       + $"loading screen {_transitionWhileDead}, same zone {sameZone}, {distance:F1} yalms from death, "
+                       + $"Raise offer seen {_raiseSeenWhileDead}).");
+        if (_session != null && (revive ? _config.RedressOnRevive : _config.RedressOnRespawn))
+            Redress(revive ? "you were revived" : "you respawned", silent: false);
     }
 
     // ---------------------------------------------------------------- redress

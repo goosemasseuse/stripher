@@ -51,9 +51,9 @@ public sealed class Plugin : IDalamudPlugin
             DesignListSource = () => Glamourer.IsAvailable ? Glamourer.GetDesignList() : null,
             FastPoll         = () => Controller.RestartWaitLeft != null,
         };
-        // The "Raise" status (the accept offer a dead player gets from a raise spell). Status rows 148 and 1140, the same in every
-        // language: Raise / Wiederbeleben / Vie / 蘇生 (xivapi/ffxiv-datamining, csv/{en,de,fr,ja}/Status.csv). Matching by name
-        // would not work in French, where "Vie" is also row 1015, a different status.
+        // The "Raise" status (shown while dead: a healer's accept offer, or the Wolves' Den revive button). Status rows 148 and 1140,
+        // the same in every language: Raise / Wiederbeleben / Vie / 蘇生 (xivapi/ffxiv-datamining, csv/{en,de,fr,ja}/Status.csv).
+        // Only written to the log since 0.1.12: the Wolves' Den revive button shows it too, so it cannot tell a revive from a respawn.
         Controller.RaiseStatusIds = new HashSet<uint> { 148, 1140 };
         Controller.AutomationReloadCount = () => Automation.ReloadCount;
         Controller.AutomationLinksInUse  = () => Configuration.Templates.Any(t => t.AutomationLinks.Count > 0);
