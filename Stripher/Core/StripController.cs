@@ -474,7 +474,7 @@ public sealed class StripController : IDisposable
         foreach (var cfg in configs)
         {
             var rt = new SlotRuntime(cfg);
-            if (cfg.Mode == StripMode.Strip && !cfg.IsBodyMod)
+            if (cfg.Mode == StripMode.Strip)
             {
                 // A slot that is already empty would make a step with no visible change, so it is skipped.
                 if (baseline.Get(cfg.Slot.JsonKey()) is not { } v || v.ItemId != NothingId(cfg.Slot))
@@ -484,7 +484,7 @@ public sealed class StripController : IDisposable
             {
                 for (var i = 0; i < cfg.Stages.Count; ++i)
                     rt.Queue.Enqueue(SlotAction.Stage(i));
-                if (cfg.FinalStrip && !cfg.IsBodyMod)
+                if (cfg.FinalStrip)
                     rt.Queue.Enqueue(SlotAction.Strip);
             }
 
@@ -511,7 +511,7 @@ public sealed class StripController : IDisposable
     private static bool Waiting(Session s, SlotRuntime r)
         => r.Queue.Count > 0
          && ActiveLink(s, r, r.Queue.Peek()) is { } link
-         && s.Slots.Any(p => p != r && p.Config.Is(link) && p.Queue.Any(a => a.Step == link.Step));
+         && s.Slots.Any(p => p != r && p.Config.Slot == link.Slot && p.Queue.Any(a => a.Step == link.Step));
 
     private (SlotRuntime? Slot, SlotAction Action, bool Weapon) NextAction(Session s)
     {
@@ -541,7 +541,7 @@ public sealed class StripController : IDisposable
         // stuck, the first one goes on its own.
         if (s.Slots.FirstOrDefault(r => r.Queue.Count > 0) is { } stuck)
         {
-            _log.Warning($"{s.Template.SlotName(stuck.Config)} was waiting for a linked step that can't happen; it goes on its own.");
+            _log.Warning($"{stuck.Config.Slot.DisplayName()} was waiting for a linked step that can't happen; it goes on its own.");
             return (stuck, stuck.Queue.Dequeue(), false);
         }
 
@@ -567,13 +567,13 @@ public sealed class StripController : IDisposable
 
         foreach (var other in s.Slots)
         {
-            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config, action.Step)))
+            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config.Slot, action.Step)))
                 continue;
 
             while (other.Queue.Count > 0)
             {
                 var next   = other.Queue.Dequeue();
-                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config, action.Step);
+                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config.Slot, action.Step);
                 RunWithLinked(s, other, next, run, depth + 1);
                 if (linked)
                     break;
@@ -584,15 +584,9 @@ public sealed class StripController : IDisposable
     private void RunAction(int objectIndex, Session s, SlotRuntime slot, SlotAction action)
     {
         if (action.IsStrip)
-        {
-            // Body (Mod) slots have nothing to take off (the editor and Normalize never give them a strip step).
-            if (!slot.Config.IsBodyMod)
-                StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
-        }
+            StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
         else
-        {
             ApplyStage(objectIndex, slot.Config, action.StageIndex, s);
-        }
     }
 
     private void DoStep(int objectIndex)
@@ -689,9 +683,6 @@ public sealed class StripController : IDisposable
         var stage = slot.Stages[stageIndex];
         switch (stage.Type)
         {
-            case StageType.ItemSwap when slot.IsBodyMod:
-                // Not a gear slot: nothing to swap.
-                break;
             case StageType.ItemSwap:
             {
                 var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, WriteFlags);
@@ -721,32 +712,14 @@ public sealed class StripController : IDisposable
             case StageType.ModOption:
             {
                 if (stage.OptionMod.Length > 0 && stage.OptionGroup.Length > 0
-                 && SetModTemporary(objectIndex, s, stage.OptionMod, enabled: true, stage.OptionGroup, current => NewSelection(stage, current)))
+                 && SetModTemporary(objectIndex, s, stage.OptionMod, enabled: true, stage.OptionGroup, stage.OptionValues))
                     _penumbra.Redraw(objectIndex);
                 break;
             }
         }
     }
 
-    /// <summary>
-    /// What a mod option stage selects in its group. A single-selection group gets the stage's option. A multi-selection group only
-    /// changes the options the stage names: the "on" ones are added, the "off" ones removed, every other option stays as it is.
-    /// 0.1.14 and older replaced a multi-selection group's whole selection, which turned off every option the stage didn't tick, such
-    /// as the files a body mod's other features need. With body mods that could leave the body without its materials and crash the
-    /// game's renderer (seen with a body mod's piercing toggle).
-    /// </summary>
-    private List<string> NewSelection(ReplaceStage stage, IReadOnlyList<string> current)
-    {
-        var groups = _penumbra.GetAvailableModSettings(stage.OptionMod);
-        var single = groups != null && groups.TryGetValue(stage.OptionGroup, out var g) && g.GroupType == 0;
-        if (single)
-            return stage.OptionValues.Take(1).ToList();
-
-        return current.Except(stage.OptionOffValues).Concat(stage.OptionValues).Distinct().ToList();
-    }
-
-    private bool SetModTemporary(int objectIndex, Session s, string modDirectory, bool enabled, string? group,
-        Func<IReadOnlyList<string>, List<string>>? select)
+    private bool SetModTemporary(int objectIndex, Session s, string modDirectory, bool enabled, string? group, List<string>? values)
     {
         if (!_penumbra.IsAvailable)
         {
@@ -770,8 +743,8 @@ public sealed class StripController : IDisposable
         }
 
         var options = new Dictionary<string, IReadOnlyList<string>>(current.Options);
-        if (group != null && select != null)
-            options[group] = select(options.TryGetValue(group, out var now) ? now : []);
+        if (group != null && values != null)
+            options[group] = values.ToList();
 
         var result = _penumbra.SetTemporaryModSettings(objectIndex, modDirectory, enabled, current.Priority, options, PenumbraKey);
         if (result != PenumbraEc.Success)
@@ -916,7 +889,7 @@ public sealed class StripController : IDisposable
             case "OffHand":  slot = GlamourerIpc.SlotOffHand; return true;
         }
 
-        if (Enum.TryParse<ManagedSlot>(key, out var managed) && managed.IsGear())
+        if (Enum.TryParse<ManagedSlot>(key, out var managed))
         {
             slot = (byte)managed;
             return true;
@@ -965,7 +938,7 @@ public sealed class StripController : IDisposable
         if (ec != GlamourerEc.Success || AppearanceSnapshot.FromGlamourerState(state) is not { } current)
             return;
 
-        var changed = ManagedSlotExtensions.GearSlots
+        var changed = Enum.GetValues<ManagedSlot>()
             .Select(m => m.JsonKey())
             .Where(k => current.Get(k) != s.Expected.Get(k))
             .ToList();

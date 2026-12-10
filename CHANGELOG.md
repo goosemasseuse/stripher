@@ -3,6 +3,16 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.1.14.2
+
+This takes Body (Mod) slots out again and keeps the other changes from 0.1.14 and 0.1.14.1.
+
+### Removed
+- **Body (Mod) slots** (added in 0.1.14): taken out for now, together with the 0.1.14.1 attempts to fix the crash they caused. Templates saved with them still load: the Body (Mod) slots are dropped, and links to them are removed.
+
+### Changed
+- **Penumbra mod option stages** are back to how they worked in 0.1.14 and earlier: each option in a group where several options can be ticked is a tick box again, instead of **Leave**, **On** or **Off**. A stage sets the group's whole selection, so options it doesn't tick are turned off.
+
 ## 0.1.14.1
 
 ### Fixed
@@ -39,3 +49,106 @@ into the GitHub release notes. Add the next version's section at the top, with a
 
 ### Fixed
 - Once you were fully stripped, Stripher kept counting damage for the rest of the fight. The session info would then cycle through empty strip steps. It now stops counting until you redress, and says "Fully stripped" right after the last piece comes off.
+
+## 0.1.12
+
+### Changed
+- The redress options no longer start with "Also": they now read "Redress after being out of combat for", "Redress when you die (covers wipes)", "Redress when you respawn" and "Redress when someone revives you".
+
+### Fixed
+- **Revive and respawn are told apart reliably.** "Redress when someone revives you" didn't fire for a healer's raise in dungeons and raids, "Redress when you respawn" fired for it instead, and the Wolves' Den revive button counted as a revive. Stripher now uses status IDs, so it works in every client language:
+  - A **revive** is when you get Weakness or Brink of Death within 3 seconds of coming back, which every raise spell gives you. The healer limit break gives neither, so coming back within 5 yalms of where you died, with no loading screen, also counts as a revive.
+  - Coming back in **PvP** always counts as a respawn, including the Wolves' Den revive button.
+  - Anything else is a **respawn**. Outside PvP, the respawn redress comes about 3 seconds after you're back, while Stripher waits to see whether Weakness arrives.
+- Each decision is written to `/xllog` as "Back to life: …", with the details it used.
+
+## 0.1.11.1
+
+### Changed
+- The top of the window is now two lines: Status and Template on the first, then Current Location, Current Class and Damage/Piece on the second.
+- The window title now shows the fourth version number when it isn't 0, for example "Stripher v0.1.11.1".
+
+## 0.1.11
+
+### New
+- **Redress on respawn and on revive:** two new options on the General tab, "Also redress when you respawn" and "Also redress when someone revives you". They matter when "redress when you die" is off.
+  - A **revive** is when you come back in the same zone without a loading screen, either within 5 yalms of where you died (the healer limit break) or within 60 yalms after having had the Raise status. Anything else is a **respawn**.
+- **Damage multipliers per content type and role:**
+  - **Content Types tab:** each ticked content type has a slider from x0.1 to x10, starting at x1. The slider is logarithmic, so x1 sits in the middle.
+  - **Roles tab (new):** Tank, Healer and DPS tick boxes, so you can turn Stripher off for a role, each with the same slider. Crafters and gatherers always count, at x1.
+  - **Template settings:** "Apply content type multipliers" and "Apply role multipliers", both ticked by default.
+  - The threshold (the default or the template's own) is multiplied by both, for example 25% x1.5 x3 = 112.5% of max HP. Content type and role are taken when stripping starts.
+- **Top of the window:** "Current Class" shows your job in its role color (tank blue, healer green, DPS red), and **Damage/Piece** shows the damage you take before one piece comes off, for example `112.5% HP`. Hover it for the breakdown: threshold, content type multiplier, role multiplier, result and jitter.
+
+### Changed
+- `/stripher` now closes the window if it's already open, like Glamourer and Penumbra.
+- Savage duties are found in every client language (English, German, French and Japanese), not only English.
+- **README:** the main README is much shorter. The full previous README, including Known limits, moved to `docs/EXTENDED-README.md`.
+
+## 0.1.10
+
+### Fixed
+- **Template switching mid-fight:** when a Glamourer automation put a new design on you during a fight, Stripher restarted stripping before it knew which template to use. Glamourer only saves which design is on about 10 seconds after it applies it, so now, when a new outfit shows up mid-fight, Stripher redresses to it and waits until Glamourer has saved (12 seconds at most) before starting over with the right template. Damage you take while it waits still counts, the window shows a yellow countdown, and `/stripher redress` cancels the wait. The wait only happens when a template is linked to an automation design and automatic switching is on.
+
+### Changed
+- The top line now reads "**Status:** Armed!", then "Template: …", then "Current Location: …".
+- The panic status reads "Disarmed. In PANIC mode. Type /stripher resume to re-arm."
+- The panic button is now **PANIC Dress!**, with a (?) explaining that it puts your outfit back on right away and disarms Stripher until you resume.
+
+## 0.1.9
+
+### New
+- **Link a template to a design in an automation set:** pick a set, then one of its designs, with a search box in both dropdowns. A design counts as on when any of its Application boxes is ticked and its job or gearset condition matches. If several linked designs are on, the highest one in Glamourer's list wins. Links made in 0.1.8 (set only) are dropped and need linking again.
+- **Template settings:** each template can have its own damage threshold, sequencing and strip target. "Use default" is ticked for each; unticking it copies the current global values in as a starting point.
+- **"Happens" dropdown** on every Replace stage, Strip slot and the final strip: pick another step (for example "With Legs, stage 3") so both happen in the same strip step. Steps that would make a loop aren't offered. If a step's partner is locked or its stage is gone, a yellow note shows and the step happens on its own turn.
+- Search box in the Penumbra mod dropdowns, matching the mod's name or folder.
+- The window title shows the version, for example "Stripher v0.1.9".
+
+### Changed
+- Automatic template switching is now a setting on the Advanced tab.
+- Locked slots move down into a "Locked" group under the strip order. Unlocking a slot puts it at the end of the strip order.
+
+## 0.1.8
+
+### New
+- **Strip templates:** a list on the left with New, Duplicate, Move and Delete (hold Ctrl). The template in use shows in green and the status line names it. Your existing setup becomes "Default".
+- **Glamourer automation links:** link a template to a Glamourer automation set, and Stripher switches to it automatically.
+- **Dye dropdowns like Glamourer's:** colored and searchable, one per dye channel, with "This item can't be dyed." for items that can't.
+
+### Changed
+- The stage type dropdown no longer has A/B/C letters, and "kinds" now reads "types".
+
+### Fixed
+- Your saved strip order went back to the defaults when the plugin reloaded, and Replace stages were lost (0.1.7).
+
+## 0.1.7
+
+### Changed
+- **No more whole-appearance lock.** Stripher no longer locks your Glamourer state while you're stripped. A locked state is hidden from other plugins, so sync plugins such as Lightless never showed your strips to other players. The "Lock my Glamourer appearance while stripped" setting is gone; a lock left by 0.1.6 or older is released.
+- The per-slot Lock boxes in the strip order are unchanged.
+
+### New
+- **Keep me stripped if something re-dresses me** (on by default): if a Glamourer automation, a job or gearset change, or a zone change puts clothes you lost back on, Stripher takes them off again. If something keeps re-dressing you, it gives up for that session after 5 re-strips in 10 seconds.
+- A gearset change that touches several slots is now seen as one change.
+- MIT license and the project logo in the repository.
+
+## 0.1.6
+
+### Fixed
+- The plugin installer now shows Stripher's logo for the installed plugin (`IconUrl` in the project file).
+
+## 0.1.5
+
+First release on GitHub. The plugin itself is unchanged from 0.1.4.
+
+### New
+- GitHub build and release workflows, and a custom plugin repository (`repo.json`) you can add to Dalamud.
+- Install instructions in the README, and a `docs/DEVELOPING.md` guide.
+
+## 0.1 to 0.1.4 (before GitHub releases)
+
+- **0.1:** first version. Strips your Glamourer gear one slot at a time as you take damage in combat. Each slot is either stripped or goes through Replace stages (Glamourer item swap, Penumbra mod on/off, or a Penumbra mod option through temporary settings). Strip to Nothing or Smallclothes, per content type settings, weapon hiding, and `/stripher redress`, panic and resume commands.
+- **0.1.1:** each item swap stage has its own item search, with results under its box. Author, repository link, new description, every command listed in the plugin installer, a "Lock = keep on" header with tooltips, and a new icon.
+- **0.1.2:** the strip order header reads "Order #. Slot" and "Lock (?)", lined up with the UI scale.
+- **0.1.3:** renamed from StripHer to Stripher. Settings from earlier versions don't carry over.
+- **0.1.4:** new logo and short description: "Auto strip as you "take damage" to your Glamourer outfit in combat."

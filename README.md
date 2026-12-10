@@ -46,7 +46,6 @@ Updates arrive through the plugin installer like any other plugin.
 - **Strip Order tab:** choose the order, and **Lock** pieces you want to keep on. Each piece is set to either:
   - **Strip:** it comes off.
   - **Replace:** it changes in stages, for example to a different item and dye (advanced dyes too, edited in Glamourer's own panel), or a Penumbra mod's torn option. It can come off at the end.
-- **Body (Mod) slots:** add as many as you like to the strip order. They change your bare body mod in stages with Penumbra (switch to another body mod, or change its options), each with its own default body mod.
 - **At the same time:** a stage can wait for another piece's stage and happen together with it. For example, the shoes' stirrups disappear when the tights come off.
 - **Templates:** save different strip orders for different outfits, and switch between them on the Strip Order tab. You can link a template to a design in your Glamourer automation, and Stripher switches to it when that design is on.
 - **Getting dressed again:** use `/stripher redress`, or turn on automatic redress after combat, when you die, when you respawn or when you're revived (General tab). Turning Stripher off or unloading it also dresses you.
