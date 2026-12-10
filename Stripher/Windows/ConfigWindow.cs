@@ -239,8 +239,8 @@ public sealed class ConfigWindow : Window, IDisposable
         }
         else
         {
-            const string panicHelp = "Puts your whole outfit back on right away and disarms Stripher, so nothing is taken off until you "
-              + "resume (the Resume button here, or /stripher resume). For when you need to be dressed now. Same as /stripher panic.";
+            const string panicHelp = "Puts your whole outfit back on immediately and disarms Stripher, so nothing is taken off until you "
+              + "\nclick the Resume button here, or use /stripher resume. Intended as emergency redress. Same as /stripher panic.";
             if (ImGui.Button("PANIC Dress!"))
                 c.CommandPanic();
             Tooltip(panicHelp);
@@ -335,8 +335,10 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextDisabled("Strip templates use these unless they have their own (Strip Order tab > Template settings).");
 
         ImGui.Spacing();
-        ImGui.TextUnformatted("When gear comes back");
-        ImGui.TextDisabled("Manual: /stripher redress (or /stripher panic) always works.");
+        ImGui.TextUnformatted("Redress options:");
+        ImGui.TextDisabled("Manual Redress Commands:");
+        ImGui.TextDisabled("/stripher redress");
+        ImGui.TextDisabled("/stripher panic - for emergencies");
         var ooc = _config.RedressAfterOutOfCombat;
         if (ImGui.Checkbox("Redress after being out of combat for", ref ooc))
         {
@@ -371,7 +373,7 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         Help("When you come back to life by yourself: returning to the starting point of a duty, a release after a wipe, "
-          + "or any return in PvP (including the Wolves' Den revive button). Stripher counts it as a respawn when you come back "
+          + "or any return in PvP (including the Wolves' Den revive button). \nStripher counts it as a respawn when you come back "
           + "without Weakness or Brink of Death, unless it looks like a healer limit break (see below).");
 
         var revive = _config.RedressOnRevive;
@@ -382,8 +384,7 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         Help("When someone raises you with a spell, which always leaves you with Weakness or Brink of Death, or with the healer "
-          + "limit break, which revives you on the spot (within 5 yalms of where you died, no loading screen). "
-          + "With \"when you die\" on, you are already dressed by then, so these two only matter when it is off.");
+          + "limit break, which revives you on the spot (within 5 yalms of where you died, no loading screen).");
 
         var chat = _config.ChatFeedback;
         if (ImGui.Checkbox("Chat message for every step", ref chat))
@@ -738,6 +739,8 @@ public sealed class ConfigWindow : Window, IDisposable
             changed                = true;
         }
 
+        Help("These multiply the active damage threshold with the relevant content type multiplier.");
+
         var useRole = t.UseRoleMultiplier;
         if (ImGui.Checkbox("Apply role multipliers (Roles tab)", ref useRole))
         {
@@ -745,8 +748,7 @@ public sealed class ConfigWindow : Window, IDisposable
             changed             = true;
         }
 
-        Help("These multiply the damage threshold above, whether it is the default or this template's own. With every multiplier "
-          + "at x1 they change nothing.");
+        Help("These multiply the active damage threshold with the relevant role multiplier.");
 
         var defTarget = t.UseDefaultStripTarget;
         if (ImGui.Checkbox("Use default strip target (Advanced tab)", ref defTarget))
@@ -773,9 +775,9 @@ public sealed class ConfigWindow : Window, IDisposable
         var changed = false;
         var watcher = _plugin.Automation;
 
-        ImGui.TextWrapped("Use this template automatically when one of these designs is on in your character's enabled Glamourer "
-          + "automation set (its first box ticked). If several linked designs are on, the one highest in Glamourer's list wins, "
-          + "as it does in Glamourer. Picking a template by hand still works until that changes.");
+        ImGui.TextWrapped("Switch to and use this template automatically when one of the designs configured below is detected as enabled in your character's Glamourer "
+          + "automation set (i.e. if its first box ticked). If several linked designs are on in Glamourer, Stripher will pick the tempalte which matches the highest enabled design in Glamourer. "
+          + "Picking a template by hand still works until another Glamourer design change is detected.");
 
         if (!_config.FollowGlamourerAutomation)
             ImGui.TextColored(Yellow, "Automatic switching is off (Advanced tab), so these links do nothing right now.");
@@ -793,7 +795,7 @@ public sealed class ConfigWindow : Window, IDisposable
         else
         {
             var top = watcher.EnabledDesigns.Count > 0 ? watcher.DesignName(watcher.EnabledDesigns[0]) : "none";
-            ImGui.TextUnformatted($"Right now: set \"{watcher.EnabledSetName}\", top design on: {top}");
+            ImGui.TextUnformatted($"Current set: \"{watcher.EnabledSetName}\". Top design enabled: {top}");
         }
 
         for (var i = 0; i < t.AutomationLinks.Count; ++i)
@@ -1599,7 +1601,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var changed = false;
         changed |= EnumCombo("Sequencing", _config.Sequencing, v => _config.Sequencing = v, SequencingName);
         changed |= EnumCombo("Strip target", _config.StripTarget, v => _config.StripTarget = v, StripTargetName);
-        ImGui.TextDisabled("Strip templates use these two unless they have their own (Strip Order tab > Template settings).");
+        ImGui.TextDisabled("Strip templates use these settings unless they have their own (Strip Order tab > Template settings).");
 
         var keep = _config.KeepStripped;
         if (ImGui.Checkbox("Keep me stripped if something re-dresses me", ref keep))
@@ -1608,11 +1610,11 @@ public sealed class ConfigWindow : Window, IDisposable
             changed              = true;
         }
 
-        Help("If a Glamourer automation, a job or gearset change, or a zone change puts clothes you lost back on, Stripher takes "
-          + "them off again. Redraws do not re-dress you anyway. To get dressed on purpose, use /stripher redress.");
+        Help("If a Glamourer automation, a job or gearset change, or a zone change puts clothes you've already lost back on, Stripher takes "
+          + "them off again. \nRedraws do not re-dress you. To get dressed on purpose, use the command /stripher redress.");
 
         var follow = _config.FollowGlamourerAutomation;
-        if (ImGui.Checkbox("Switch strip templates when my Glamourer automation changes", ref follow))
+        if (ImGui.Checkbox("Automatically switch strip templates when my Glamourer automation changes", ref follow))
         {
             _config.FollowGlamourerAutomation = follow;
             changed                           = true;
@@ -1620,7 +1622,7 @@ public sealed class ConfigWindow : Window, IDisposable
                 _plugin.Automation.Reevaluate();
         }
 
-        Help("Uses the Glamourer automation links set on each template (Strip Order tab). Turn it off to only ever pick templates by hand.");
+        Help("Uses the Glamourer automation links set on each template (Strip Order tab). Turn it off to only ever switch templates by hand.");
 
         var detect = _config.OutfitChangeDetection;
         if (ImGui.Checkbox("Detect outfit changes mid-session (re-baseline)", ref detect))
@@ -1652,15 +1654,15 @@ public sealed class ConfigWindow : Window, IDisposable
 
         ImGui.Spacing();
         var syncPanic = _config.PanicOnSyncedPlayer;
-        if (ImGui.Checkbox("Panic when a synced player can see me", ref syncPanic))
+        if (ImGui.Checkbox("Automatically PANIC Dress when a synced player can see me", ref syncPanic))
         {
             _config.PanicOnSyncedPlayer = syncPanic;
             changed                     = true;
         }
 
         Help("Checks every second whether Lightless, PlayerSync or Snowcloak is syncing anyone around you (a paired player who is "
-          + "loaded near you, so they would see your Glamourer look). As soon as a new one shows up, Stripher redresses you and goes "
-          + "into PANIC mode, with a chat message and a notification. After /stripher resume, the synced players already around you "
+          + "loaded near you, and would see your Glamourer look). \nAs soon as a synced player shows up, Stripher redresses you and goes "
+          + "into PANIC mode, notifying you with a chat message and pop-up notification. \nAfter using the /stripher resume command, the synced players already around you "
           + "don't trigger it again; the next one to arrive does.");
 
         if (_config.PanicOnSyncedPlayer)
