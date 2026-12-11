@@ -4,10 +4,10 @@
 
 <p align="center">By Foxxy (goosemasseuse)</p>
 
-Stripher takes your Glamourer outfit off piece by piece as **you** take damage in combat. It works on any race or sex and only changes your Glamourer look. Sync plugins such as Mare and Lightless show it to other players.
+Stripher takes your Glamourer outfit off piece by piece as **you** take damage in combat, or as other players do emotes on you. It works on any race or sex and only changes your Glamourer look. Sync plugins such as Mare and Lightless show it to other players.
 
 - **Requires:** XIVLauncher with Dalamud, and **Glamourer**.
-- **Optional:** **Penumbra**, for "damaged clothing" mod stages.
+- **Optional:** **Penumbra**, for "damaged clothing" mod stages, and **Honorific**, for the "Strip in X Turns" title.
 
 Want every detail? See the [Extended README](docs/EXTENDED-README.md).
 
@@ -40,23 +40,24 @@ Updates arrive through the plugin installer like any other plugin.
 
 ---
 
-## ⚙️ Behaviour — *(v0.1)*
+## ⚙️ Behaviour — *(v0.2)*
 
 - **Taking damage strips you.** Each time the damage you've taken adds up to the threshold (25% of your max HP by default), one piece comes off. Healing doesn't undo it. Only damage in combat counts, and only in the content types and roles you tick. Each content type and role (Role Types tab: Tank, Healer, DPS) also has a multiplier, for example x3 for tanks so they don't strip three times faster than everyone else.
-- **Strip Order (Templates) tab:** choose the order, and **Lock** pieces you want to keep on. Each piece is set to either:
+- **Emotes strip you too (v0.2).** On the **Thresholds** tab, add the emotes you want, such as `/dote` x5 or `/throw` x10. Each emote has its own counter: when someone has done that emote on you that many times, one piece comes off and that counter starts over. Optionally, your Honorific title shows "Strip in X Turns" for a moment after each one.
+- **Strip Order Templates tab:** choose the order, and **Lock** pieces you want to keep on. Each piece is set to either:
   - **Strip:** it comes off.
   - **Replace:** it changes in stages, for example to a different item and dye (advanced dyes too, edited in Glamourer's own panel), or a Penumbra mod's torn option. It can come off at the end.
 - **At the same time:** a stage can wait for another piece's stage and happen together with it. For example, the shoes' stirrups disappear when the tights come off.
-- **Templates:** save different strip orders for different outfits, and switch between them on the Strip Order (Templates) tab. You can link a template to a design in your Glamourer automation, and Stripher switches to it when that design is on.
-- **Getting dressed again:** use `/stripher redress`, or turn on automatic redress after combat, when you die, when you respawn or when you're revived (General tab). Turning Stripher off or unloading it also dresses you.
-- **Synced player panic (optional):** turn on "Automatically PANIC Dress when a synced player can see me" (Advanced tab) and Stripher redresses you and goes into panic mode as soon as someone synced through Lightless, PlayerSync or Snowcloak shows up near you.
+- **Templates:** save different strip orders for different outfits, and switch between them on the Strip Order Templates tab. Each template can have its own damage and emote thresholds. You can link a template to a design in your Glamourer automation, and Stripher switches to it when that design is on.
+- **Getting dressed again:** use `/stripher redress`, or turn on automatic redress after combat, when you die, when you respawn or when you're revived (Settings tab). Turning Stripher off or unloading it also dresses you.
+- **Synced player panic (optional):** turn on "Automatically PANIC Dress when a synced player can see me" (Settings tab, Advanced section) and Stripher redresses you and goes into panic mode as soon as someone synced through Lightless, PlayerSync or Snowcloak shows up near you.
 - **Your saved setup is safe:** Stripher never edits your Glamourer designs or your Penumbra settings.
 
 ---
 
 ## 🧪 In-game testing
 
-1. Type `/stripher`. On the **General** tab, set the threshold to **5%**, so things happen fast.
+1. Type `/stripher`. On the **Thresholds** tab, set the damage threshold to **5%**, so things happen fast.
 2. On the **Content Types** tab, tick **Overworld / field content**.
 3. Pull a low-level mob in the open world and let it hit you. Striking dummies don't work, because they never hit back.
 4. Every 5% of your HP lost takes one piece off, and chat says so.

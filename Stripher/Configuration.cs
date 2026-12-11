@@ -247,7 +247,160 @@ public class AutomationLink
         => Set == set && Design == design;
 }
 
-/// <summary> Damage threshold settings, either the General tab's or a template's own. </summary>
+/// <summary> One row of an emote threshold table: after someone does this emote on you Count times, one strip step happens. </summary>
+[Serializable]
+public class EmoteThreshold
+{
+    public const int MinCount     = 1;
+    public const int MaxCount     = 100000;
+    public const int DefaultCount = 5;
+
+    /// <summary> Identifies the row, so its counter survives reordering. </summary>
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    /// <summary> Emote sheet row. 0 while no emote has been picked yet. </summary>
+    public uint EmoteId { get; set; }
+
+    public int Count { get; set; } = DefaultCount;
+    public bool Enabled { get; set; } = true;
+
+    public EmoteThreshold Clone()
+        => new() { EmoteId = EmoteId, Count = Count, Enabled = Enabled };
+}
+
+public enum TitlePosition
+{
+    Above,
+    Below,
+}
+
+/// <summary> An emote threshold table with its options: the Thresholds tab's, or a template's own. </summary>
+[Serializable]
+public class EmoteThresholdSet
+{
+    /// <summary> Honorific refuses titles longer than this. </summary>
+    public const int MaxTitleLength = 32;
+
+    /// <summary> Stands for the number of turns left in a custom countdown title. </summary>
+    public const string CountPlaceholder = "{#}";
+
+    /// <summary> A custom countdown title can be this long, so it still fits once {#} becomes the biggest possible number. </summary>
+    public static readonly int MaxCountTitleLength =
+        MaxTitleLength - EmoteThreshold.MaxCount.ToString().Length + CountPlaceholder.Length;
+
+    public const string DefaultCountTitle    = "Strip in {#} Turns";
+    public const string DefaultStrippedTitle = "Stripped!";
+    public const int    DefaultTitleSeconds  = 5;
+    public const int    MaxTitleSeconds      = 3600;
+
+    /// <summary> #EC3576 and #7F193D. </summary>
+    public static readonly System.Numerics.Vector3 DefaultTitleColor = new(0xEC / 255f, 0x35 / 255f, 0x76 / 255f);
+
+    public static readonly System.Numerics.Vector3 DefaultTitleGlow = new(0x7F / 255f, 0x19 / 255f, 0x3D / 255f);
+
+    /// <summary> Only offer emotes meant to be done to another player in the emote dropdowns. </summary>
+    public bool PlayerToPlayerOnly { get; set; } = true;
+
+    /// <summary> Show "Strip in X Turns" as your Honorific title for a moment after a counted emote. </summary>
+    public bool ShowTitle { get; set; }
+
+    public TitlePosition TitlePosition { get; set; } = TitlePosition.Above;
+    /// <summary> Null: no color, so the title uses the game's own (No Colors button). </summary>
+    public System.Numerics.Vector3? TitleColor { get; set; } = DefaultTitleColor;
+
+    public System.Numerics.Vector3? TitleGlow { get; set; } = DefaultTitleGlow;
+
+    /// <summary> Off: the title shows for <see cref="DefaultTitleSeconds"/>. On: for <see cref="TitleSeconds"/>. </summary>
+    public bool CustomTitleDuration { get; set; }
+    public int TitleSeconds { get; set; } = DefaultTitleSeconds;
+
+    public bool UseCustomCountTitle { get; set; }
+    public string CustomCountTitle { get; set; } = DefaultCountTitle;
+    public bool UseCustomStrippedTitle { get; set; }
+    public string CustomStrippedTitle { get; set; } = DefaultStrippedTitle;
+
+    /// <summary> How long the title stays after the last counted emote. </summary>
+    public int TitleSecondsInUse
+        => CustomTitleDuration ? TitleSeconds : DefaultTitleSeconds;
+
+    /// <summary> The title for this many turns left; 0 means a strip just happened. </summary>
+    public string TitleText(int left)
+    {
+        string text;
+        if (left <= 0)
+            text = UseCustomStrippedTitle && CustomStrippedTitle.Trim().Length > 0 ? CustomStrippedTitle : DefaultStrippedTitle;
+        else if (UseCustomCountTitle && CustomCountTitle.Trim().Length > 0)
+            text = CustomCountTitle.Replace(CountPlaceholder, left.ToString());
+        else
+            text = left == 1 ? "Strip in 1 Turn" : $"Strip in {left} Turns";
+        return text.Length > MaxTitleLength ? text[..MaxTitleLength] : text;
+    }
+
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<EmoteThreshold> Entries { get; set; } = [];
+
+    public EmoteThresholdSet Clone()
+        => new()
+        {
+            PlayerToPlayerOnly     = PlayerToPlayerOnly,
+            ShowTitle              = ShowTitle,
+            TitlePosition          = TitlePosition,
+            TitleColor             = TitleColor,
+            TitleGlow              = TitleGlow,
+            CustomTitleDuration    = CustomTitleDuration,
+            TitleSeconds           = TitleSeconds,
+            UseCustomCountTitle    = UseCustomCountTitle,
+            CustomCountTitle       = CustomCountTitle,
+            UseCustomStrippedTitle = UseCustomStrippedTitle,
+            CustomStrippedTitle    = CustomStrippedTitle,
+            Entries                = Entries.Select(e => e.Clone()).ToList(),
+        };
+
+    /// <summary> Copy another table's rows in: emotes this table already has take the other row's count and on/off, new ones go at the end. </summary>
+    public void ImportFrom(EmoteThresholdSet other)
+    {
+        foreach (var e in other.Entries.Where(e => e.EmoteId != 0))
+        {
+            if (Entries.FirstOrDefault(x => x.EmoteId == e.EmoteId) is { } mine)
+            {
+                mine.Count   = e.Count;
+                mine.Enabled = e.Enabled;
+            }
+            else
+            {
+                Entries.Add(e.Clone());
+            }
+        }
+    }
+
+    public void Normalize()
+    {
+        Entries ??= [];
+        TitleSeconds        = Math.Clamp(TitleSeconds, 1, MaxTitleSeconds);
+        CustomCountTitle    ??= DefaultCountTitle;
+        CustomStrippedTitle ??= DefaultStrippedTitle;
+        if (CustomCountTitle.Length > MaxCountTitleLength)
+            CustomCountTitle = CustomCountTitle[..MaxCountTitleLength];
+        if (CustomStrippedTitle.Length > MaxTitleLength)
+            CustomStrippedTitle = CustomStrippedTitle[..MaxTitleLength];
+        var ids    = new HashSet<Guid>();
+        var emotes = new HashSet<uint>();
+        // An emote may only be in the table once; rows without an emote yet are kept.
+        Entries = Entries.Where(e => e != null && (e.EmoteId == 0 || emotes.Add(e.EmoteId))).ToList();
+        foreach (var e in Entries)
+        {
+            if (e.Id == Guid.Empty || !ids.Add(e.Id))
+            {
+                e.Id = Guid.NewGuid();
+                ids.Add(e.Id);
+            }
+
+            e.Count = Math.Clamp(e.Count, EmoteThreshold.MinCount, EmoteThreshold.MaxCount);
+        }
+    }
+}
+
+/// <summary> Damage threshold settings, either the Thresholds tab's or a template's own. </summary>
 public readonly record struct ThresholdSettings(
     ThresholdMode Mode, float Percent, int StaticHp, bool Jitter, float JitterPercent, int JitterStaticHp);
 
@@ -272,7 +425,7 @@ public class StripTemplate
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<AutomationLink> AutomationLinks { get; set; } = [];
 
-    // Per-template settings. "Use default" (true) means the General / Advanced tab setting is used.
+    // Per-template settings. "Use default" (true) means the Thresholds / Settings tab setting is used.
     public bool UseDefaultThreshold { get; set; } = true;
     public ThresholdMode ThresholdMode { get; set; } = ThresholdMode.PercentOfMaxHp;
     public float ThresholdPercent { get; set; } = 25f;
@@ -292,6 +445,23 @@ public class StripTemplate
 
     public bool UseDefaultStripTarget { get; set; } = true;
     public StripTarget StripTarget { get; set; } = StripTarget.Nothing;
+
+    /// <summary> Use the Thresholds tab's emote table. Off: this template's own table replaces it. </summary>
+    public bool UseDefaultEmoteThresholds { get; set; } = true;
+
+    public EmoteThresholdSet EmoteThresholds { get; set; } = new();
+
+    /// <summary> Put this template's own damage threshold values back to their defaults. "Use default" is left as it is. </summary>
+    public void ResetDamageThreshold()
+    {
+        var d = new StripTemplate();
+        ThresholdMode     = d.ThresholdMode;
+        ThresholdPercent  = d.ThresholdPercent;
+        ThresholdStaticHp = d.ThresholdStaticHp;
+        JitterEnabled     = d.JitterEnabled;
+        JitterPercent     = d.JitterPercent;
+        JitterStaticHp    = d.JitterStaticHp;
+    }
 
     public StripTemplate Duplicate(string name)
         => new()
@@ -314,6 +484,8 @@ public class StripTemplate
             UseContentMultiplier  = UseContentMultiplier,
             UseRoleMultiplier     = UseRoleMultiplier,
             StripTarget           = StripTarget,
+            UseDefaultEmoteThresholds = UseDefaultEmoteThresholds,
+            EmoteThresholds           = EmoteThresholds.Clone(),
         };
 
     public SlotConfig Get(ManagedSlot slot)
@@ -392,6 +564,8 @@ public class StripTemplate
                 clear();
         if (string.IsNullOrWhiteSpace(Name))
             Name = "Unnamed template";
+        EmoteThresholds ??= new EmoteThresholdSet();
+        EmoteThresholds.Normalize();
     }
 }
 
@@ -474,6 +648,9 @@ public class Configuration : IPluginConfiguration
     /// <summary> Go into panic mode as soon as a player synced through Lightless, PlayerSync or Snowcloak appears near you. </summary>
     public bool PanicOnSyncedPlayer { get; set; }
 
+    /// <summary> The Thresholds tab's emote table, used by templates that don't have their own. </summary>
+    public EmoteThresholdSet EmoteThresholds { get; set; } = new();
+
     /// <summary> Glamourer's "Smallclothes (NPC)" item exists for these slots only (Glamourer/Gui/Equipment/ItemCombo.cs, Slot.IsEquipment()). </summary>
     public static bool HasSmallclothes(ManagedSlot slot)
         => slot is ManagedSlot.Head or ManagedSlot.Body or ManagedSlot.Hands or ManagedSlot.Legs or ManagedSlot.Feet;
@@ -485,18 +662,31 @@ public class Configuration : IPluginConfiguration
         return uint.MaxValue - 256u - s;
     }
 
-    // ---------------------------------------------------------------- Reset to Default, one tab at a time. Templates are never touched.
+    // ---------------------------------------------------------------- Reset to Default, one part at a time. Templates are never touched.
 
-    /// <summary> General tab, except the Enabled switch and panic state, which are states rather than settings. </summary>
+    /// <summary> The Thresholds tab's Global Damage Threshold section. The emote table is left as it is. </summary>
+    public void ResetDamageThreshold()
+    {
+        var d = new Configuration();
+        ThresholdMode     = d.ThresholdMode;
+        ThresholdPercent  = d.ThresholdPercent;
+        ThresholdStaticHp = d.ThresholdStaticHp;
+        JitterEnabled     = d.JitterEnabled;
+        JitterPercent     = d.JitterPercent;
+        JitterStaticHp    = d.JitterStaticHp;
+    }
+
+    /// <summary> Settings tab: its General and Advanced sections. </summary>
+    public void ResetSettings()
+    {
+        ResetGeneral();
+        ResetAdvanced();
+    }
+
+    /// <summary> Settings tab, General section, except the Enabled switch and panic state, which are states rather than settings. </summary>
     public void ResetGeneral()
     {
         var d = new Configuration();
-        ThresholdMode             = d.ThresholdMode;
-        ThresholdPercent          = d.ThresholdPercent;
-        ThresholdStaticHp         = d.ThresholdStaticHp;
-        JitterEnabled             = d.JitterEnabled;
-        JitterPercent             = d.JitterPercent;
-        JitterStaticHp            = d.JitterStaticHp;
         RedressAfterOutOfCombat   = d.RedressAfterOutOfCombat;
         RedressOutOfCombatSeconds = d.RedressOutOfCombatSeconds;
         RedressOnDeath            = d.RedressOnDeath;
@@ -542,6 +732,10 @@ public class Configuration : IPluginConfiguration
 
     public StripTarget StripTargetFor(StripTemplate t)
         => t.UseDefaultStripTarget ? StripTarget : t.StripTarget;
+
+    /// <summary> The emote table a template uses: the Thresholds tab's, or its own. </summary>
+    public EmoteThresholdSet EmoteThresholdsFor(StripTemplate t)
+        => t.UseDefaultEmoteThresholds ? EmoteThresholds : t.EmoteThresholds;
 
     public bool IsContentEnabled(ContentCategory c)
         => !EnabledContent.TryGetValue(c, out var v) || v;
@@ -630,6 +824,9 @@ public class Configuration : IPluginConfiguration
             EnabledRoles.TryAdd(r, true);
             RoleMultipliers.TryAdd(r, 1f);
         }
+
+        EmoteThresholds ??= new EmoteThresholdSet();
+        EmoteThresholds.Normalize();
     }
 
     public void Save()

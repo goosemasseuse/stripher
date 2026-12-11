@@ -3,6 +3,34 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.2.0
+
+### New
+- **Emote thresholds:** other players' emotes can strip you too. On the new **Thresholds** tab, under **Global Emote Thresholds**, **Add Emote** adds a row where you pick an emote (a searchable dropdown with its icon), how many times it must be done on you (5 by default, 1 to 100,000, shown with commas such as 1,000, with - and + buttons; hold Ctrl to step by 10), and tick or untick it. Rows can be moved up and down and removed, and **Clear All Entries** removes them all (it asks first). An emote can only be in the table once.
+  - Each row keeps its own count. When someone does that emote on you, only that row's count goes up. When it reaches the row's number, one piece comes off (the same step damage causes) and that count starts over. The table shows each row's progress.
+  - Emotes count in and out of combat, whenever Stripher is enabled and not in panic. Content type and role ticks and multipliers are only for damage. A session started by emotes isn't ended by "Redress after being out of combat".
+  - Switching between the Thresholds tab's emotes and a template's own, or to another template, starts every count over. So does restarting the game.
+  - Stripher sees emotes the same way the PatMe plugin does, by hooking the game's emote handler. Only players loaded near you are seen. If a game update breaks this, the Thresholds tab says so and damage stripping keeps working.
+- **Include only player to player emotes** (on by default): the emote dropdowns only list emotes meant to be done to someone, such as /dote, /hifive, /allsaintscharm and /throw. Untick it to list every emote, including poses such as /sit, /lean and /study.
+- **"Strip in X Turns" title** (off by default, needs Honorific): after a counted emote, your Honorific title shows how many more times that emote is needed, or "Stripped!" when it strips. Once you are fully stripped, every counted emote just shows "Stripped!" (or your custom text) until you redress, and the counts stop. Synced players see it too. Its **Title Settings** menu has:
+  - **Show Title:** **Above** (default) or **Below** your name.
+  - **Color** and **Glow** pickers (#EC3576 and #7F193D by default), **Reset Colors**, and **No Colors** for the game's own colors.
+  - **Show title for _N_ seconds** (off by default: 5 seconds).
+  - **Custom Temporary Title on Action:** your own countdown text, where `{#}` becomes the number of times left, such as `Strip in {#} Turns`. Up to 26 characters, so it still fits Honorific's 32 with the biggest number (100000).
+  - **Custom Temporary Title when Stripped:** your own text for when an emote strips you, up to 32 characters.
+- **Template Thresholds:** a new section under Template Settings, with **Damage Threshold** and **Emote Thresholds** sub-sections that work like the Thresholds tab's but only for that template. "Use default emote thresholds (Thresholds tab)" is on by default; untick it to give the template its own emote table, and **Import from Thresholds tab** copies the Thresholds tab's emotes in.
+
+### Changed
+- **New Thresholds tab** between Strip Order Templates and Content Types. The damage threshold moved there from the General tab, under **Global Damage Threshold**, with its own **Reset to Default** that leaves the emotes alone. Both global sections say in yellow when the template in use has its own.
+- **Tidier top of the window:** two lines instead of five. The first has a colored shield with Armed, Disabled, Disarmed or Stripping, the template in use (with a layers icon), a check mark each for Glamourer and Penumbra (red or yellow when missing, version in the tooltip), and on the right **Redress** (during a session) and a red **PANIC Dress!** button (or **Resume**). The second has icons for where you are, your job (the game's job icon, in your role's color) and damage per piece, then an hourglass with a short "Idle" or "Session: 3 stripped". Hover any part for the details that used to be written out.
+- **Damage/Piece** at the top of the window now shows the range when jitter is on, for example `23% - 27% HP` for 25% with +/- 2%.
+- **The % jitter band is now in points of max HP**, so 25% +/- 2% means 23% to 27% of your max HP. Before, it was a share of the threshold (2% of 25%, so 24.5% to 25.5%). Raise your jitter band if you want the old effect back.
+- The **General** tab is now **Settings**, with a **General** section (Enabled, redress options, chat message for every step) and an **Advanced** section (everything from the old Advanced tab, which is gone). Its **Reset to Default** resets both sections. "Automatically PANIC Dress when a synced player can see me" now sits with the other tick boxes, above "Slots that must change at once".
+- The **Strip Order (Templates)** tab is now **Strip Order Templates**. Its sections are now **Glamourer Automation Links**, **Template Settings** and **Template Thresholds**, and the button is now **Reset to Default Order**.
+- Template Settings: "Use default damage threshold" moved to Template Thresholds > Damage Threshold (with its own Reset to Default), and the two multiplier options now come first, above "Use default sequencing" and "Use default strip target".
+- **Penumbra mod option stages:** the **Option Group** dropdown can now be searched.
+- Text: "Template name" is now "Template Name", "Replace stages" is now "Replace Stages", "Threshold mode" is now "Threshold Mode", and "Strip templates use these unless…" is now "Strip templates use these settings unless…".
+
 ## 0.1.14.4
 
 ### Changed

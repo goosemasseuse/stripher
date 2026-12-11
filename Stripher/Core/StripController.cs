@@ -9,7 +9,8 @@ using Stripher.Ipc;
 namespace Stripher.Core;
 
 /// <summary>
-/// The heart of the plugin: watches HP, accumulates combat damage, and performs one strip/replace step per threshold crossing.
+/// The heart of the plugin: watches HP, accumulates combat damage, counts emotes done on you, and performs one strip/replace step
+/// per threshold crossing.
 /// Everything here runs on the game's framework thread (IFramework.Update and command handlers).
 /// </summary>
 public sealed class StripController : IDisposable
@@ -112,6 +113,7 @@ public sealed class StripController : IDisposable
 
     public void Dispose()
     {
+        ClearTitle();
         _framework.Update -= OnUpdate;
         _clientState.Logout -= OnLogout;
         _glamourer.StateChanged -= OnGlamourerStateChanged;
@@ -238,6 +240,10 @@ public sealed class StripController : IDisposable
         if (!_startupCleanupDone)
             StartupCleanup(player.ObjectIndex);
 
+        SyncEmoteContext();
+        if (_titleUntil is { } until && DateTime.UtcNow >= until)
+            ClearTitle();
+
         var inCombat = _condition[ConditionFlag.InCombat];
         var dead = player.IsDead || player.CurrentHp == 0 || _condition[ConditionFlag.Unconscious];
         var transitioning = _condition[ConditionFlag.BetweenAreas] || _condition[ConditionFlag.BetweenAreas51];
@@ -305,7 +311,8 @@ public sealed class StripController : IDisposable
             {
                 Redress("you died", silent: false);
             }
-            else if (_config.RedressAfterOutOfCombat && !inCombat && !transitioning)
+            // Only sessions that saw combat: one started by emotes, out of combat, would otherwise be undone at once.
+            else if (_config.RedressAfterOutOfCombat && !inCombat && !transitioning && _session.HadCombat)
             {
                 _outOfCombatSince ??= DateTime.UtcNow;
                 if ((DateTime.UtcNow - _outOfCombatSince.Value).TotalSeconds >= _config.RedressOutOfCombatSeconds)
@@ -388,6 +395,7 @@ public sealed class StripController : IDisposable
             return;
 
         var s = _session!;
+        s.HadCombat = true;
 
         // Nothing left to take off: stop counting, so the session doesn't keep queuing empty steps for the rest of the fight
         // (0.1.12 and older kept counting, queued a step at every threshold and threw it away again).
@@ -409,10 +417,140 @@ public sealed class StripController : IDisposable
         if (!settings.Jitter)
             return Math.Max(1, baseThreshold);
 
+        // Since 0.2.1 the % jitter band is in points of max HP, like the threshold: 25% +/- 2% is 23% to 27% of max HP.
+        // (0.2.0 and older took it as a share of the threshold: 25% +/- 2% of 25%, so 24.5% to 25.5%.)
         var t = settings.Mode == ThresholdMode.PercentOfMaxHp
-            ? baseThreshold * (1 + (_random.NextDouble() * 2 - 1) * settings.JitterPercent / 100.0)
+            ? baseThreshold * (1 + (_random.NextDouble() * 2 - 1) * settings.JitterPercent / Math.Max(0.01, settings.Percent))
             : baseThreshold + (_random.NextDouble() * 2 - 1) * settings.JitterStaticHp;
         return Math.Max(1, t);
+    }
+
+    // ---------------------------------------------------------------- emote thresholds
+
+    /// <summary> Set by the plugin. Maps the emote the game reports to the row the emote tables use. </summary>
+    public EmoteCatalog? Emotes { get; set; }
+
+    /// <summary> Set by the plugin, for the "Strip in X Turns" title. </summary>
+    public HonorificIpc? Honorific { get; set; }
+
+    /// <summary>
+    /// How many times each emote row has been done on you since its counter last restarted, by (row id, emote). Only the table in
+    /// use counts. Kept in memory only, so restarting the game starts every counter from 0.
+    /// </summary>
+    private readonly Dictionary<(Guid Row, uint Emote), int> _emoteCounts = new();
+
+    /// <summary> Which table the counters belong to: Guid.Empty for the Thresholds tab's, otherwise the template's id. </summary>
+    private Guid? _emoteContext;
+
+    private DateTime? _titleUntil;
+
+    /// <summary> The emote table in use: the active template's own, or the Thresholds tab's. </summary>
+    public EmoteThresholdSet EmoteSetInUse
+        => _config.EmoteThresholdsFor(_config.ActiveTemplate);
+
+    /// <summary> How far one row has got, if its table is the one in use; otherwise 0. </summary>
+    public int EmoteProgress(EmoteThresholdSet set, EmoteThreshold row)
+        => ReferenceEquals(set, EmoteSetInUse) ? _emoteCounts.GetValueOrDefault((row.Id, row.EmoteId)) : 0;
+
+    /// <summary> Switching between the Thresholds tab's table and a template's own, or between templates, restarts every counter. </summary>
+    private void SyncEmoteContext()
+    {
+        var t   = _config.ActiveTemplate;
+        var ctx = t.UseDefaultEmoteThresholds ? Guid.Empty : t.Id;
+        if (_emoteContext == ctx)
+            return;
+
+        if (_emoteCounts.Count > 0)
+            _log.Information("Emote thresholds in use changed: every emote counter starts over.");
+        _emoteCounts.Clear();
+        _emoteContext = ctx;
+    }
+
+    /// <summary> Another player did an emote on you (from <see cref="EmoteWatcher"/>). </summary>
+    public void OnEmoteOnMe(IPlayerCharacter from, ushort emoteId)
+    {
+        SyncEmoteContext();
+
+        // Emotes ignore the content type and role ticks and multipliers, which are about combat damage.
+        if (!_config.Enabled || _config.Panicked || Paused?.Invoke() == true || !_clientState.IsLoggedIn)
+            return;
+
+        var player = _objects.LocalPlayer;
+        if (player == null)
+            return;
+
+        var id  = Emotes?.Canonical(emoteId) ?? emoteId;
+        var set = EmoteSetInUse;
+        if (set.Entries.FirstOrDefault(e => e.Enabled && e.EmoteId == id) is not { } row)
+            return;
+
+        // Already fully stripped (until you redress): nothing left to take off, so counts stay where they are and the title just
+        // says stripped, whichever emote it was.
+        if (_session is { } done && (done.Complete || (done.PendingSteps == 0 && MarkCompleteIfDone(done))))
+        {
+            if (set.ShowTitle)
+                ShowTitle(player.ObjectIndex, set, 0);
+            return;
+        }
+
+        var name  = Emotes?.Get(id)?.Name ?? $"Emote {id}";
+        var key   = (row.Id, row.EmoteId);
+        var count = _emoteCounts.GetValueOrDefault(key) + 1;
+        if (count < row.Count)
+        {
+            _emoteCounts[key] = count;
+            _log.Debug($"{name} on you: {count} / {row.Count}.");
+            if (set.ShowTitle)
+                ShowTitle(player.ObjectIndex, set, row.Count - count);
+            return;
+        }
+
+        // Threshold reached: this row's counter starts over, and one strip step happens.
+        _emoteCounts[key] = 0;
+        _log.Information($"{name} on you reached {row.Count}: strip step.");
+        if (set.ShowTitle)
+            ShowTitle(player.ObjectIndex, set, 0);
+        QueueEmoteStep(player, $"{name} x{row.Count}");
+    }
+
+    private void QueueEmoteStep(IPlayerCharacter player, string what)
+    {
+        if (_pending != null)
+        {
+            _pending.EmoteSteps++;
+            return;
+        }
+
+        if (_session == null && !StartSession(player.ObjectIndex, player.MaxHp))
+            return;
+
+        var s = _session!;
+        if (MarkCompleteIfDone(s))
+            return;
+
+        s.PendingSteps++;
+        if (_config.ChatFeedback)
+            Print($"{what}: a piece comes off.");
+    }
+
+    private void ShowTitle(int objectIndex, EmoteThresholdSet set, int left)
+    {
+        if (Honorific == null
+         || !Honorific.SetTitle(objectIndex, set.TitleText(left), set.TitlePosition == TitlePosition.Above, set.TitleColor, set.TitleGlow))
+            return;
+
+        _titleUntil = DateTime.UtcNow.AddSeconds(set.TitleSecondsInUse);
+    }
+
+    /// <summary> Gives you back your own Honorific title. </summary>
+    private void ClearTitle()
+    {
+        if (_titleUntil == null)
+            return;
+
+        _titleUntil = null;
+        if (_objects.LocalPlayer is { } p)
+            Honorific?.ClearTitle(p.ObjectIndex);
     }
 
     // ---------------------------------------------------------------- session lifecycle
@@ -1029,6 +1167,7 @@ public sealed class StripController : IDisposable
     {
         StartSessionWithBaseline(restart.Baseline, maxHp);
         Print($"New outfit is the new baseline: stripping starts over with the template \"{_session!.Template.Name}\".");
+        _session.PendingSteps += restart.EmoteSteps;
         if (restart.Damage > 0)
             OnDamage((uint)Math.Min(uint.MaxValue, restart.Damage), objectIndex, maxHp);
     }
@@ -1036,6 +1175,9 @@ public sealed class StripController : IDisposable
     private sealed record PendingRestart(AppearanceSnapshot Baseline, DateTime Since, int ReloadCount)
     {
         public double Damage { get; set; }
+
+        /// <summary> Strip steps from emote thresholds reached while waiting. </summary>
+        public int EmoteSteps { get; set; }
     }
 
     /// <summary> Guards against a tug of war with another plugin: at most a few re-strips in a short time, then give up for this session. </summary>
@@ -1091,6 +1233,7 @@ public sealed class StripController : IDisposable
 
     private void OnLogout(int type, int code)
     {
+        _titleUntil         = null;
         _session            = null;
         _prevHp             = null;
         _startupCleanupDone = false;
@@ -1120,6 +1263,9 @@ public sealed class StripController : IDisposable
         public readonly Queue<DateTime> ReStrips = new();
         public bool KeepStrippedGaveUp;
         public bool Complete;
+
+        /// <summary> Damage was counted in this session. Sessions started by emotes alone are not ended by "out of combat". </summary>
+        public bool HadCombat;
         public int StepsTaken;
         public bool AnyPenumbraChange;
         public bool AnyAdvancedDyes;

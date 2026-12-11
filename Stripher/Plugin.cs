@@ -24,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
     [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
+    [PluginService] internal static IGameInteropProvider GameInterop { get; private set; } = null!;
 
     private const string CommandName = "/stripher";
 
@@ -36,6 +37,9 @@ public sealed class Plugin : IDalamudPlugin
     public SyncedPlayerWatcher SyncWatcher { get; }
     public AdvancedDyePreview DyePreview { get; }
     public StandardDyePreview StandardDyePreview { get; }
+    public HonorificIpc Honorific { get; }
+    public EmoteCatalog Emotes { get; }
+    public EmoteWatcher EmoteWatcher { get; }
 
     public readonly WindowSystem WindowSystem = new("Stripher");
     private ConfigWindow ConfigWindow { get; }
@@ -68,6 +72,13 @@ public sealed class Plugin : IDalamudPlugin
             () => Controller.SessionActive || DyePreview.Active);
         Controller.Paused = () => DyePreview.Active || StandardDyePreview.Active;
 
+        Honorific = new HonorificIpc(PluginInterface);
+        Emotes    = new EmoteCatalog(DataManager);
+        Controller.Emotes    = Emotes;
+        Controller.Honorific = Honorific;
+        EmoteWatcher = new EmoteWatcher(GameInterop, ObjectTable, Log);
+        EmoteWatcher.EmoteOnMe += Controller.OnEmoteOnMe;
+
         SyncWatcher = new SyncedPlayerWatcher(Configuration, Controller, PluginInterface, Framework, ObjectTable, ClientState, Notifications, Log);
 
         ConfigWindow = new ConfigWindow(this, DataManager);
@@ -95,6 +106,8 @@ public sealed class Plugin : IDalamudPlugin
         CommandManager.RemoveHandler(CommandName);
 
         WindowSystem.RemoveAllWindows();
+        EmoteWatcher.EmoteOnMe -= Controller.OnEmoteOnMe;
+        EmoteWatcher.Dispose();
         Automation.Dispose();
         SyncWatcher.Dispose();
         ConfigWindow.Dispose();
