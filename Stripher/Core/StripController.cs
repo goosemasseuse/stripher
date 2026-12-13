@@ -82,6 +82,13 @@ public sealed class StripController : IDisposable
     public RoleType? CurrentRole
         => _objects.LocalPlayer is { } p && p.ClassJob.IsValid ? Configuration.RoleFromSheet(p.ClassJob.Value.Role) : null;
 
+    /// <summary> Set by the plugin: the combat jobs, to find the job a base class uses. </summary>
+    public JobCatalog? Jobs { get; set; }
+
+    /// <summary> The job whose Job Types settings apply now (a base class uses its job's), or null for crafters, gatherers and the like. </summary>
+    public uint? CurrentJob
+        => _objects.LocalPlayer is { } p && p.ClassJob.IsValid ? Jobs?.JobFor(p.ClassJob.RowId) : null;
+
     /// <summary> The threshold multiplier of the running session. </summary>
     public double SessionMultiplier
         => _session?.Multiplier ?? 1;
@@ -114,6 +121,8 @@ public sealed class StripController : IDisposable
     public void Dispose()
     {
         ClearTitle();
+        if (_permanentShown != null && _objects.LocalPlayer is { } me)
+            Honorific?.ClearTitle(me.ObjectIndex);
         _framework.Update -= OnUpdate;
         _clientState.Logout -= OnLogout;
         _glamourer.StateChanged -= OnGlamourerStateChanged;
@@ -153,6 +162,13 @@ public sealed class StripController : IDisposable
 
     public bool SessionComplete
         => _session?.Complete ?? false;
+
+    public int PendingUndos
+        => _session?.PendingUndos ?? 0;
+
+    /// <summary> Whether combat damage is what drives the session right now: a session that has counted damage, while in combat. </summary>
+    public bool DamageDriving
+        => _session is { HadCombat: true } && _condition[ConditionFlag.InCombat];
 
     /// <summary> Seconds left before a restart after a new outfit, or null when not waiting. </summary>
     public double? RestartWaitLeft
@@ -233,7 +249,8 @@ public sealed class StripController : IDisposable
         var player = _objects.LocalPlayer;
         if (player == null || !_clientState.IsLoggedIn)
         {
-            _prevHp = null;
+            _prevHp         = null;
+            _permanentShown = null; // set again once you're back (after logging in or a loading screen)
             return;
         }
 
@@ -241,8 +258,11 @@ public sealed class StripController : IDisposable
             StartupCleanup(player.ObjectIndex);
 
         SyncEmoteContext();
-        if (_titleUntil is { } until && DateTime.UtcNow >= until)
+        if (_queuedTitle is { } queued && (DateTime.UtcNow - _titleSentAt).TotalSeconds >= TitleThrottleSeconds)
+            SendTitle(queued.Style, queued.Text);
+        else if (_titleUntil is { } until && DateTime.UtcNow >= until)
             ClearTitle();
+        SyncPermanentTitle(player.ObjectIndex);
 
         var inCombat = _condition[ConditionFlag.InCombat];
         var dead = player.IsDead || player.CurrentHp == 0 || _condition[ConditionFlag.Unconscious];
@@ -271,6 +291,10 @@ public sealed class StripController : IDisposable
                 _transitionWhileDead = false;
                 _raiseSeenWhileDead  = false;
                 _log.Information($"Death: territory {_deathTerritory}, PvP {_deathInPvp}.");
+
+                // Stripping options: "Fully strip when you die".
+                if (_config.StripOnDeath && !_config.RedressOnDeath && IsArmed())
+                    StripEverything(player, "You died");
             }
 
             _transitionWhileDead |= transitioning;
@@ -315,7 +339,7 @@ public sealed class StripController : IDisposable
             else if (_config.RedressAfterOutOfCombat && !inCombat && !transitioning && _session.HadCombat)
             {
                 _outOfCombatSince ??= DateTime.UtcNow;
-                if ((DateTime.UtcNow - _outOfCombatSince.Value).TotalSeconds >= _config.RedressOutOfCombatSeconds)
+                if ((DateTime.UtcNow - _outOfCombatSince.Value).TotalSeconds >= _config.RedressOutOfCombatDelay)
                     Redress("out of combat", silent: false);
             }
         }
@@ -334,8 +358,13 @@ public sealed class StripController : IDisposable
         {
             var hp    = player.CurrentHp;
             var maxHp = player.MaxHp;
-            if (_prevHp is { } prev && maxHp == _prevMaxHp && hp < prev && inCombat && IsArmed())
-                OnDamage(prev - hp, player.ObjectIndex, maxHp);
+            if (_prevHp is { } prev && maxHp == _prevMaxHp && IsArmed())
+            {
+                if (hp < prev && inCombat)
+                    OnDamage(prev - hp, player.ObjectIndex, maxHp);
+                else if (hp > prev && (inCombat || _config.HealOutOfCombat))
+                    OnHpRise(hp - prev, inCombat);
+            }
 
             _prevHp    = hp;
             _prevMaxHp = maxHp;
@@ -358,6 +387,8 @@ public sealed class StripController : IDisposable
         if (_session == null)
             return;
 
+        FollowThresholdEdits(_session);
+
         // Wait until Glamourer has been quiet for a moment, so a gearset change that touches several slots is seen as one change.
         if (_stateDirty && !_selfWriting && (DateTime.UtcNow - _stateDirtyAt).TotalMilliseconds >= AppearanceSettleMs)
         {
@@ -373,13 +404,25 @@ public sealed class StripController : IDisposable
             s.LastStepAt = DateTime.UtcNow;
             DoStep(player.ObjectIndex);
         }
+        else if (_session is { PendingUndos: > 0 } u && (DateTime.UtcNow - u.LastStepAt).TotalMilliseconds >= _config.StepDebounceMs)
+        {
+            u.PendingUndos--;
+            u.LastStepAt = DateTime.UtcNow;
+            UndoStep(player.ObjectIndex);
+        }
+        else if (_session is { } idle && !inCombat && !transitioning && IdleEndReason(idle) is { } reason)
+        {
+            // Nothing is off any more (or never came off): the session ends as if Redress were used, so nothing shows
+            // "Stripping" with nothing off. The next damage or emote threshold starts a new one.
+            Redress(reason, silent: !_config.ChatFeedback);
+        }
     }
 
     /// <summary> Set by the plugin: true while you preview a stage's advanced dyes, so no strip session starts on a borrowed item. </summary>
     public Func<bool>? Paused { get; set; }
 
     private bool IsArmed()
-        => _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current) && _config.IsRoleEnabled(CurrentRole)
+        => _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current) && _config.IsJobEnabled(CurrentJob, CurrentRole)
          && Paused?.Invoke() != true;
 
     private void OnDamage(uint damage, int objectIndex, uint maxHp)
@@ -395,7 +438,10 @@ public sealed class StripController : IDisposable
             return;
 
         var s = _session!;
-        s.HadCombat = true;
+        s.HadCombat       = true;
+        s.DamageTerritory = _clientState.TerritoryType;
+        s.DamageContent   = _content.Current;
+        s.DamageInField   = _content.Current == ContentCategory.Overworld && !_content.InSanctuary;
 
         // Nothing left to take off: stop counting, so the session doesn't keep queuing empty steps for the rest of the fight
         // (0.1.12 and older kept counting, queued a step at every threshold and threw it away again).
@@ -403,11 +449,186 @@ public sealed class StripController : IDisposable
             return;
 
         s.Accumulator += damage;
+        var stepped = CrossThresholds(s);
+        ShowProgressTitle(false, stepped ? 0 : Math.Max(1, (long)Math.Ceiling(s.Threshold - s.Accumulator)), TitleUnit.Hp, throttle: true);
+    }
+
+    /// <summary> Every whole threshold of damage counted takes a piece off (the rest carries over). True if any did. </summary>
+    private bool CrossThresholds(Session s)
+    {
+        var stepped = false;
         while (s.Accumulator >= s.Threshold)
         {
+            stepped        =  true;
             s.Accumulator -= s.Threshold;
-            s.PendingSteps++;
+            // A piece that healing was about to put back stays off instead.
+            if (s.PendingUndos > 0)
+                s.PendingUndos--;
+            else
+                s.PendingSteps++;
+            s.PoolThresholds.Push(s.Threshold);
             s.Threshold = NextThreshold(s.BaseThreshold, s.Template) * s.Multiplier;
+        }
+
+        return stepped;
+    }
+
+    /// <summary> The damage threshold for a template with your max HP, before jitter and multipliers. </summary>
+    private double BaseThresholdFor(StripTemplate template, uint maxHp)
+    {
+        var settings = _config.ThresholdFor(template);
+        return Math.Max(1, settings.Mode == ThresholdMode.PercentOfMaxHp ? maxHp * settings.Percent / 100.0 : settings.StaticHp);
+    }
+
+    /// <summary>
+    /// Live edits (0.3.0): when the damage threshold or a multiplier that applies to the session changes on the settings window, the
+    /// piece in progress and every piece after it (and the pieces already off, for healing back) cost the new amount at once. The
+    /// thresholds are scaled by the change, so a jittered piece keeps its jitter, and the damage already counted stays. If that damage
+    /// now covers the piece in progress, it comes off. Content type and job are still the ones the session started with.
+    /// </summary>
+    private void FollowThresholdEdits(Session s)
+    {
+        var newBase = BaseThresholdFor(s.Template, s.MaxHp);
+        var newMult = _config.MultiplierFor(s.Template, s.StartContent, s.StartJob, s.StartRole);
+        var oldCost = s.BaseThreshold * s.Multiplier;
+        var newCost = newBase * newMult;
+        if (Math.Abs(newCost - oldCost) < 0.0001 * Math.Max(1, oldCost))
+            return;
+
+        var scale = newCost / oldCost;
+        s.BaseThreshold = newBase;
+        s.Multiplier    = newMult;
+        s.Threshold     = Math.Max(1, s.Threshold * scale);
+        var pools = s.PoolThresholds.Reverse().Select(t => Math.Max(1, t * scale)).ToList();
+        s.PoolThresholds.Clear();
+        foreach (var t in pools)
+            s.PoolThresholds.Push(t);
+        _log.Information($"Damage threshold changed during the session: the piece in progress now needs {s.Threshold:F0} HP (x{scale:F2}).");
+
+        if (!s.Complete && !MarkCompleteIfDone(s) && CrossThresholds(s))
+            ShowProgressTitle(false, 0, TitleUnit.Hp);
+    }
+
+    /// <summary>
+    /// HP went up in combat ("Redress when healed"). Healing takes damage back off the piece in progress. Unless "Healing only slows
+    /// stripping" is on, healing past the start of that piece goes on into the one before: the last piece that came off is put back,
+    /// with that piece's damage threshold full, and so on up to fully dressed. Overheal never raises HP, so it never counts.
+    /// </summary>
+    /// <summary> Set by the plugin: whether <see cref="HealWatcher"/> sees heals, so self healing can be told apart. </summary>
+    public Func<bool>? HealSourcesKnown { get; set; }
+
+    /// <summary> Heals you cast on yourself that haven't shown up in your HP yet, and heals from others that haven't either. </summary>
+    private double   _selfHealDebit;
+    private double   _otherHealCredit;
+    private DateTime _healSeenAt;
+
+    /// <summary> A heal effect only waits this long for your HP to go up. Heal numbers include overheal, which never shows up. </summary>
+    private const double HealMatchSeconds = 3;
+
+    /// <summary> From <see cref="HealWatcher"/>: a heal landed on you, cast by you or by someone else. </summary>
+    public void OnHealOnMe(uint amount, bool fromSelf)
+    {
+        ExpireHealInfo();
+        if (fromSelf)
+            _selfHealDebit += amount;
+        else
+            _otherHealCredit += amount;
+        _healSeenAt = DateTime.UtcNow;
+    }
+
+    private void ExpireHealInfo()
+    {
+        if ((DateTime.UtcNow - _healSeenAt).TotalSeconds <= HealMatchSeconds)
+            return;
+
+        _selfHealDebit   = 0;
+        _otherHealCredit = 0;
+    }
+
+    /// <summary>
+    /// HP went up. With "Ignore self healing", the part that matches your own heals (your own spells, Second Wind, drain and
+    /// lifesteal) is left out. Out of combat, HP only goes up by itself through natural regeneration, so there only the part that
+    /// matches someone else's heal counts. In combat the game has no natural regeneration, so HP gained that matches no heal at
+    /// all (HoT ticks, which the game doesn't report as heals) counts.
+    /// </summary>
+    private void OnHpRise(uint rise, bool inCombat)
+    {
+        if (!_config.RedressOnHeal)
+            return;
+
+        double counted = rise;
+        if (_config.HealExcludeSelf && HealSourcesKnown?.Invoke() == true)
+        {
+            ExpireHealInfo();
+            var self = Math.Min(counted, _selfHealDebit);
+            _selfHealDebit -= self;
+            counted        -= self;
+            var other = Math.Min(counted, _otherHealCredit);
+            _otherHealCredit -= other;
+            if (!inCombat)
+                counted = other;
+        }
+
+        // "Use heal multiplier": healing counts for more or less than it really healed.
+        if (_config.UseHealMultiplier)
+            counted *= _config.HealMultiplierInUse;
+        if (counted > 0)
+            OnHeal(counted);
+    }
+
+    private void OnHeal(double heal)
+    {
+        if (!_config.RedressOnHeal || _pending != null || _session is not { } s)
+            return;
+
+        // "Do not redress once fully stripped": after the first full strip of this session, healing does nothing at all.
+        if (_config.HealNoRedressAfterFullStrip && s.ReachedFullStrip)
+            return;
+
+        var before = (s.Accumulator, s.PendingSteps, s.PendingUndos);
+        HealInto(s, heal);
+        if (before == (s.Accumulator, s.PendingSteps, s.PendingUndos))
+            return;
+
+        // Titles: a piece put back is a redress; otherwise the countdown to the next piece going back on (only while something is
+        // off and healing can put pieces back), or else to the next one coming off, which healing just pushed further away.
+        if (s.PendingSteps < before.PendingSteps || s.PendingUndos > before.PendingUndos)
+            ShowProgressTitle(true, 0, TitleUnit.Hp);
+        else if (!_config.HealOnlySlowsStripping && PiecesOff > 0)
+            ShowProgressTitle(true, Math.Max(1, (long)Math.Ceiling(s.Accumulator)), TitleUnit.Hp, throttle: true);
+        else
+            ShowProgressTitle(false, Math.Max(1, (long)Math.Ceiling(s.Threshold - s.Accumulator)), TitleUnit.Hp, throttle: true);
+    }
+
+    private void HealInto(Session s, double heal)
+    {
+        double left = heal;
+        if (_config.HealOnlySlowsStripping)
+        {
+            s.Accumulator = Math.Max(0, s.Accumulator - left);
+            return;
+        }
+
+        while (left > 0)
+        {
+            if (s.Accumulator >= left)
+            {
+                s.Accumulator -= left;
+                return;
+            }
+
+            left          -= s.Accumulator;
+            s.Accumulator =  0;
+            if (s.PendingSteps > 0)
+                s.PendingSteps--;
+            else if (s.StepsTaken - s.PendingUndos > 0)
+                s.PendingUndos++;
+            else
+                return; // fully dressed: the rest of the heal has nothing to undo
+
+            // Back into the previous piece's pool, full, and the rest of the heal comes off it.
+            s.Threshold   = s.PoolThresholds.Count > 0 ? s.PoolThresholds.Pop() : NextThreshold(s.BaseThreshold, s.Template) * s.Multiplier;
+            s.Accumulator = s.Threshold;
         }
     }
 
@@ -417,8 +638,8 @@ public sealed class StripController : IDisposable
         if (!settings.Jitter)
             return Math.Max(1, baseThreshold);
 
-        // Since 0.2.1 the % jitter band is in points of max HP, like the threshold: 25% +/- 2% is 23% to 27% of max HP.
-        // (0.2.0 and older took it as a share of the threshold: 25% +/- 2% of 25%, so 24.5% to 25.5%.)
+        // Since 0.2.0 the % jitter band is in points of max HP, like the threshold: 25% +/- 2% is 23% to 27% of max HP.
+        // (0.1.14.4 and older took it as a share of the threshold: 25% +/- 2% of 25%, so 24.5% to 25.5%.)
         var t = settings.Mode == ThresholdMode.PercentOfMaxHp
             ? baseThreshold * (1 + (_random.NextDouble() * 2 - 1) * settings.JitterPercent / Math.Max(0.01, settings.Percent))
             : baseThreshold + (_random.NextDouble() * 2 - 1) * settings.JitterStaticHp;
@@ -430,7 +651,7 @@ public sealed class StripController : IDisposable
     /// <summary> Set by the plugin. Maps the emote the game reports to the row the emote tables use. </summary>
     public EmoteCatalog? Emotes { get; set; }
 
-    /// <summary> Set by the plugin, for the "Strip in X Turns" title. </summary>
+    /// <summary> Set by the plugin, for the "Strips in X Turns" and "Redresses in X Turns" titles. </summary>
     public HonorificIpc? Honorific { get; set; }
 
     /// <summary>
@@ -484,12 +705,17 @@ public sealed class StripController : IDisposable
         if (set.Entries.FirstOrDefault(e => e.Enabled && e.EmoteId == id) is not { } row)
             return;
 
+        if (row.Redress)
+        {
+            OnRedressEmote(player, set, row, id);
+            return;
+        }
+
         // Already fully stripped (until you redress): nothing left to take off, so counts stay where they are and the title just
         // says stripped, whichever emote it was.
-        if (_session is { } done && (done.Complete || (done.PendingSteps == 0 && MarkCompleteIfDone(done))))
+        if (_session is { PendingUndos: 0 } done && (done.Complete || (done.PendingSteps == 0 && MarkCompleteIfDone(done))))
         {
-            if (set.ShowTitle)
-                ShowTitle(player.ObjectIndex, set, 0);
+            ShowProgressTitle(false, 0, TitleUnit.Turns);
             return;
         }
 
@@ -500,17 +726,55 @@ public sealed class StripController : IDisposable
         {
             _emoteCounts[key] = count;
             _log.Debug($"{name} on you: {count} / {row.Count}.");
-            if (set.ShowTitle)
-                ShowTitle(player.ObjectIndex, set, row.Count - count);
+            ShowProgressTitle(false, row.Count - count, TitleUnit.Turns);
             return;
         }
 
         // Threshold reached: this row's counter starts over, and one strip step happens.
         _emoteCounts[key] = 0;
         _log.Information($"{name} on you reached {row.Count}: strip step.");
-        if (set.ShowTitle)
-            ShowTitle(player.ObjectIndex, set, 0);
+        ShowProgressTitle(false, 0, TitleUnit.Turns);
         QueueEmoteStep(player, $"{name} x{row.Count}");
+    }
+
+    /// <summary>
+    /// A redress emote row: its own count, and when it reaches its number the last piece that came off goes back on. With nothing to
+    /// put back (no session, or every piece back on), the count stays where it is, like strip emotes once you're fully stripped.
+    /// </summary>
+    private void OnRedressEmote(IPlayerCharacter player, EmoteThresholdSet set, EmoteThreshold row, uint id)
+    {
+        var s = _session;
+        var piecesOff = _pending?.EmoteSteps ?? (s == null ? 0 : s.StepsTaken + s.PendingSteps - s.PendingUndos);
+        if (piecesOff <= 0)
+            return;
+
+        var name  = Emotes?.Get(id)?.Name ?? $"Emote {id}";
+        var key   = (row.Id, row.EmoteId);
+        var count = _emoteCounts.GetValueOrDefault(key) + 1;
+        if (count < row.Count)
+        {
+            _emoteCounts[key] = count;
+            _log.Debug($"{name} on you (redress): {count} / {row.Count}.");
+            ShowProgressTitle(true, row.Count - count, TitleUnit.Turns);
+            return;
+        }
+
+        _emoteCounts[key] = 0;
+        _log.Information($"{name} on you reached {row.Count}: redress step.");
+        ShowProgressTitle(true, 0, TitleUnit.Turns);
+
+        if (_pending != null)
+        {
+            _pending.EmoteSteps--;
+            return;
+        }
+
+        if (s!.PendingSteps > 0)
+            s.PendingSteps--;
+        else
+            s.PendingUndos++;
+        if (_config.ChatFeedback)
+            Print($"{name} x{row.Count}: a piece goes back on.");
     }
 
     private void QueueEmoteStep(IPlayerCharacter player, string what)
@@ -528,29 +792,401 @@ public sealed class StripController : IDisposable
         if (MarkCompleteIfDone(s))
             return;
 
-        s.PendingSteps++;
+        if (s.PendingUndos > 0)
+            s.PendingUndos--;
+        else
+            s.PendingSteps++;
         if (_config.ChatFeedback)
             Print($"{what}: a piece comes off.");
     }
 
-    private void ShowTitle(int objectIndex, EmoteThresholdSet set, int left)
+    /// <summary> The titles in use: the active template's own, or the Titles tab's. </summary>
+    public TitleSet TitlesInUse
+        => _config.TitlesFor(_config.ActiveTemplate);
+
+    /// <summary> Damage and healing countdowns change with every hit, so the title is sent at most this often. </summary>
+    private const double TitleThrottleSeconds = 1;
+
+    private (TitleStyle Style, string Text)? _queuedTitle;
+    private (TitleStyle Style, string Text)? _shownTitle;
+    private DateTime _titleSentAt = DateTime.MinValue;
+
+    /// <summary>
+    /// Progress towards the next piece coming off (strip) or going back on (redress), from damage, healing, emotes or gil: shows that
+    /// direction's title, if it's ticked. <paramref name="left"/> is what's still needed, in <paramref name="unit"/>; 0 means the piece
+    /// just came off or went back on. With <paramref name="throttle"/> (damage and healing), a countdown waits until a second has passed
+    /// since the last title, so a fight doesn't send a new title for every hit.
+    /// </summary>
+    private void ShowProgressTitle(bool redress, long left, TitleUnit unit, bool throttle = false)
     {
-        if (Honorific == null
-         || !Honorific.SetTitle(objectIndex, set.TitleText(left), set.TitlePosition == TitlePosition.Above, set.TitleColor, set.TitleGlow))
+        var titles = TitlesInUse;
+        var style  = redress ? (TitleStyle)titles.RedressTitle : titles.StripTitle;
+        if (!style.ShowsFor(unit))
             return;
 
-        _titleUntil = DateTime.UtcNow.AddSeconds(set.TitleSecondsInUse);
+        var text = style.Text(left, unit);
+        if (throttle && left > 0 && (DateTime.UtcNow - _titleSentAt).TotalSeconds < TitleThrottleSeconds)
+        {
+            _queuedTitle = (style, text);
+            return;
+        }
+
+        SendTitle(style, text);
     }
 
-    /// <summary> Gives you back your own Honorific title. </summary>
+    private void SendTitle(TitleStyle style, string text)
+    {
+        _queuedTitle = null;
+        if (Honorific == null || _objects.LocalPlayer is not { } player)
+            return;
+
+        // The same title still showing only needs to stay longer.
+        if (_titleUntil == null || _shownTitle is not { } shown || !ReferenceEquals(shown.Style, style) || shown.Text != text)
+        {
+            if (!Honorific.SetTitle(player.ObjectIndex, text, style.Position == TitlePosition.Above, style.Color, style.Glow))
+                return;
+
+            _shownTitle     = (style, text);
+            _titleSentAt    = DateTime.UtcNow;
+            _permanentShown = null;
+        }
+
+        _titleUntil = DateTime.UtcNow.AddSeconds(style.SecondsInUse);
+    }
+
+    /// <summary> Ends a temporary title: your permanent title comes back if one is ticked (the next tick sets it), otherwise your own. </summary>
     private void ClearTitle()
     {
         if (_titleUntil == null)
             return;
 
-        _titleUntil = null;
-        if (_objects.LocalPlayer is { } p)
+        _titleUntil     = null;
+        _shownTitle     = null;
+        _queuedTitle    = null;
+        _permanentShown = null;
+        if (_objects.LocalPlayer is { } p && PermanentTitleText() == null)
             Honorific?.ClearTitle(p.ObjectIndex);
+    }
+
+    // ---------------------------------------------------------------- lifetime records and permanent titles
+
+    /// <summary> Set by the plugin: the lifetime gil records. </summary>
+    public LifetimeRecords? Records { get; set; }
+
+    /// <summary> The logged in character's records key, or null when not logged in. </summary>
+    public string? CharacterKey
+        => _objects.LocalPlayer is { } p ? LifetimeRecords.Key(p.Name.TextValue, p.HomeWorld.RowId) : null;
+
+    /// <summary> The logged in character's lifetime gil records. </summary>
+    public GilRecord CurrentRecords
+        => CharacterKey is { } key && Records != null ? Records.Get(key) : new GilRecord();
+
+    /// <summary> The permanent title as it was last sent (text and look), or null if none is showing. </summary>
+    private string? _permanentShown;
+
+    private string? PermanentTitleText()
+        => _config.PermanentTitles.Text(CurrentRecords);
+
+    /// <summary> While no temporary title shows, keeps the permanent title (Titles tab) up to date, or takes it away when it's unticked. </summary>
+    private void SyncPermanentTitle(int objectIndex)
+    {
+        if (Honorific == null || _titleUntil != null)
+            return;
+
+        var p    = _config.PermanentTitles;
+        var text = PermanentTitleText();
+        if (text == null)
+        {
+            if (_permanentShown != null)
+                Honorific.ClearTitle(objectIndex);
+            _permanentShown = null;
+            return;
+        }
+
+        var key = $"{text}|{p.Position}|{p.Color}|{p.Glow}";
+        if (key == _permanentShown)
+            return;
+
+        if (Honorific.SetTitle(objectIndex, text, p.Position == TitlePosition.Above, p.Color, p.Glow))
+            _permanentShown = key;
+    }
+
+    // ---------------------------------------------------------------- gil thresholds
+
+    /// <summary> The gil table in use: the active template's own, or the Thresholds tab's. </summary>
+    public GilThresholdSet GilSetInUse
+        => _config.GilThresholdsFor(_config.ActiveTemplate);
+
+    private static string Gil(long amount)
+        => amount.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Pieces(int n)
+        => n == 1 ? "a piece" : $"{n} pieces";
+
+    /// <summary> Pieces that are off or about to come off, minus those about to go back on. </summary>
+    private int PiecesOff
+        => _pending?.EmoteSteps ?? (_session is { } s ? s.StepsTaken + s.PendingSteps - s.PendingUndos : 0);
+
+    /// <summary> Whether you're fully stripped (until you redress), so nothing more can come off. </summary>
+    private bool FullyStripped
+        => _pending == null && _session is { PendingUndos: 0 } done && (done.Complete || (done.PendingSteps == 0 && MarkCompleteIfDone(done)));
+
+    /// <summary>
+    /// Gil changed hands in a trade (from <see cref="GilWatcher"/>): positive when you received it, negative when you paid it. Every
+    /// enabled row of the table in use that matches applies at once:
+    /// - Strip and Redress rows add up and cancel each other out (Strip 2 and Redress 1 strip one piece). "Everything" wins over any
+    ///   number of pieces; Strip Everything and Redress Everything together cancel out.
+    /// - Pot rows add the whole amount to the strip pots or the redress pots (each ticked pot fills on its own). A full Single Item pot
+    ///   takes one piece off (or puts one back) for each time it filled, and keeps what's over; a full Full Outfit pot strips (or
+    ///   redresses) everything and keeps what's over. Strip pots don't fill while you're fully stripped, and redress pots only fill
+    ///   while something is off, like strip and redress emotes.
+    /// Like emotes, gil ignores the content type and role ticks and multipliers.
+    /// </summary>
+    public void OnTradeGil(long delta)
+    {
+        if (delta == 0 || !_config.Enabled || _config.Panicked || Paused?.Invoke() == true || !_clientState.IsLoggedIn)
+            return;
+
+        var player = _objects.LocalPlayer;
+        if (player == null)
+            return;
+
+        var direction = delta > 0 ? GilDirection.Receive : GilDirection.Pay;
+        var amount    = Math.Abs(delta);
+        var verb      = direction == GilDirection.Receive ? "Received" : "Paid";
+        var set       = GilSetInUse;
+
+        int  strip = 0, redress = 0;
+        bool stripAll = false, redressAll = false;
+        long toStripPots = 0, toRedressPots = 0;
+        long? stripLeftover = null, redressLeftover = null;
+        foreach (var row in set.Entries.Where(r => r.Matches(direction, amount)))
+        {
+            // Leftover: a "More Than or at Least" row (Any Amount counts as at least 1) leaves what the trade has over its amount. With
+            // several such rows for one direction, the one with the highest amount counts, so the same gil never fills a pot twice.
+            if (row.Comparison is GilComparison.AtLeast or GilComparison.AnyAmount && row.Action is GilAction.Strip or GilAction.Redress)
+            {
+                var over = amount - (row.Comparison == GilComparison.AtLeast ? Math.Max(1, row.Amount) : 1);
+                if (row.Action == GilAction.Strip)
+                    stripLeftover = Math.Min(stripLeftover ?? long.MaxValue, over);
+                else
+                    redressLeftover = Math.Min(redressLeftover ?? long.MaxValue, over);
+            }
+
+            switch (row.Action)
+            {
+                case GilAction.Strip when row.Everything:   stripAll   = true;        break;
+                case GilAction.Strip:                       strip     += row.Pieces;  break;
+                case GilAction.Redress when row.Everything: redressAll = true;        break;
+                case GilAction.Redress:                     redress   += row.Pieces;  break;
+                case GilAction.AddToStripPots:              toStripPots   += amount;  break;
+                case GilAction.AddToRedressPots:            toRedressPots += amount;  break;
+            }
+        }
+
+        // Lifetime records: a trade counts towards stripping if any strip entry matched it, and towards redressing if any redress entry
+        // did; as earned when you received the gil, as paid when you paid it.
+        var matched = set.Entries.Where(r => r.Matches(direction, amount)).ToList();
+        if (CharacterKey is { } charKey && Records != null)
+        {
+            var kinds = new List<RecordKind>();
+            if (matched.Any(r => r.Action is GilAction.Strip or GilAction.AddToStripPots))
+                kinds.Add(direction == GilDirection.Receive ? RecordKind.EarnedStripping : RecordKind.PaidStripping);
+            if (matched.Any(r => r.Action is GilAction.Redress or GilAction.AddToRedressPots))
+                kinds.Add(direction == GilDirection.Receive ? RecordKind.EarnedRedressing : RecordKind.PaidRedressing);
+            Records.Add(charKey, amount, kinds.ToArray());
+        }
+
+        // Pots, judged on how you were dressed before this trade.
+        var potsChanged      = false;
+        var stripPotFilled   = false;
+        var redressPotFilled = false;
+        var notes            = new List<string>();
+        if (toStripPots > 0 && !FullyStripped)
+        {
+            if (FillPot(set.StripSingle, toStripPots, "Strip pot (single item)", notes) is var n and > 0)
+                strip += n;
+            if (FillPot(set.StripFull, toStripPots, "Strip pot (full outfit)", notes) > 0)
+                stripAll = true;
+            stripPotFilled =  set.StripSingle.Enabled || set.StripFull.Enabled;
+            potsChanged    |= stripPotFilled;
+        }
+
+        if (stripLeftover is > 0 and var sl && !FullyStripped && LeftoverPot(set.StripSingle, set.StripFull, sl) is { } sp)
+        {
+            var times = FillPot(sp, sl, sp == set.StripSingle ? "Leftover to strip pot (single item)" : "Leftover to strip pot (full outfit)", notes);
+            if (times > 0 && sp == set.StripSingle)
+                strip += times;
+            else if (times > 0)
+                stripAll = true;
+            stripPotFilled = potsChanged = true;
+        }
+
+        if (toRedressPots > 0 && PiecesOff > 0)
+        {
+            if (FillPot(set.RedressSingle, toRedressPots, "Redress pot (single item)", notes) is var n and > 0)
+                redress += n;
+            if (FillPot(set.RedressFull, toRedressPots, "Redress pot (full outfit)", notes) > 0)
+                redressAll = true;
+            redressPotFilled =  set.RedressSingle.Enabled || set.RedressFull.Enabled;
+            potsChanged      |= redressPotFilled;
+        }
+
+        if (redressLeftover is > 0 and var rl && PiecesOff > 0 && LeftoverPot(set.RedressSingle, set.RedressFull, rl) is { } rp)
+        {
+            var times = FillPot(rp, rl, rp == set.RedressSingle ? "Leftover to redress pot (single item)" : "Leftover to redress pot (full outfit)", notes);
+            if (times > 0 && rp == set.RedressSingle)
+                redress += times;
+            else if (times > 0)
+                redressAll = true;
+            redressPotFilled = potsChanged = true;
+        }
+
+        if (potsChanged)
+            _config.Save();
+
+        if (stripAll && redressAll)
+            stripAll = redressAll = false;
+
+        // Titles: a piece coming off or going back on, or else how much gil a pot still needs.
+        if (stripAll || (!redressAll && strip > redress))
+            ShowProgressTitle(false, 0, TitleUnit.Gil);
+        else if (redressAll || redress > strip)
+            ShowProgressTitle(true, 0, TitleUnit.Gil);
+        else if (stripPotFilled && PotLeft(set.StripSingle, set.StripFull) is { } stripLeft)
+            ShowProgressTitle(false, stripLeft, TitleUnit.Gil);
+        else if (redressPotFilled && PotLeft(set.RedressSingle, set.RedressFull) is { } redressLeft)
+            ShowProgressTitle(true, redressLeft, TitleUnit.Gil);
+
+        var what = $"{verb} {Gil(amount)} gil";
+        if (stripAll)
+        {
+            _log.Information($"{what}: strip everything.");
+            QueueGilSteps(player, int.MaxValue, what, notes);
+        }
+        else if (redressAll)
+        {
+            _log.Information($"{what}: redress everything.");
+            if (_pending != null)
+                _pending.EmoteSteps = 0;
+            if (_session != null)
+                Redress($"{what}: full redress", silent: !_config.ChatFeedback);
+            else if (_config.ChatFeedback && notes.Count > 0)
+                Print($"{what}. {string.Join(" ", notes)}");
+        }
+        else if (strip > redress)
+        {
+            _log.Information($"{what}: strip {strip - redress}.");
+            QueueGilSteps(player, strip - redress, what, notes);
+        }
+        else if (redress > strip)
+        {
+            _log.Information($"{what}: redress {redress - strip}.");
+            RedressGilSteps(redress - strip, what, notes);
+        }
+        else if (_config.ChatFeedback && (notes.Count > 0 || strip > 0))
+        {
+            Print(strip > 0 ? $"{what}: strip and redress entries cancel out, nothing changes. {string.Join(" ", notes)}"
+                            : $"{what}. {string.Join(" ", notes)}");
+        }
+    }
+
+    /// <summary> Gil still needed for the next piece from these pots: the Single Item pot if it's ticked, otherwise the Full Outfit pot. </summary>
+    private static long? PotLeft(GilPot single, GilPot full)
+        => single.Enabled ? single.Amount - single.Filled : full.Enabled ? full.Amount - full.Filled : null;
+
+    /// <summary>
+    /// The pot leftover gil goes to: of the ticked pots, the one with the lowest amount that's at least the leftover, or the one with the
+    /// highest amount if the leftover is bigger than all of them. Null when neither is ticked.
+    /// </summary>
+    private static GilPot? LeftoverPot(GilPot single, GilPot full, long leftover)
+    {
+        var ticked = new[] { single, full }.Where(p => p.Enabled && p.Amount > 0).OrderBy(p => p.Amount).ToList();
+        return ticked.Count == 0 ? null : ticked.FirstOrDefault(p => p.Amount >= leftover) ?? ticked[^1];
+    }
+
+    /// <summary> Adds gil to a ticked pot. Returns how many times it filled up; what's over stays in the pot. </summary>
+    private static int FillPot(GilPot pot, long amount, string name, List<string> notes)
+    {
+        if (!pot.Enabled || pot.Amount <= 0)
+            return 0;
+
+        var total = pot.Filled + amount;
+        var times = (int)Math.Min(int.MaxValue, total / pot.Amount);
+        pot.Filled = total % pot.Amount;
+        notes.Add(times > 0 ? $"{name} filled{(times > 1 ? $" {times} times" : "")}!" : $"{name}: {Gil(pot.Filled)} / {Gil(pot.Amount)}.");
+        return times;
+    }
+
+    /// <summary> Takes off up to <paramref name="count"/> pieces (int.MaxValue: everything left), starting a session if needed. </summary>
+    private void QueueGilSteps(IPlayerCharacter player, int count, string what, List<string> notes)
+    {
+        var tail = notes.Count > 0 ? " " + string.Join(" ", notes) : string.Empty;
+        if (_pending != null)
+        {
+            _pending.EmoteSteps = count == int.MaxValue ? 1000 : _pending.EmoteSteps + count;
+            return;
+        }
+
+        if (_session == null && !StartSession(player.ObjectIndex, player.MaxHp))
+            return;
+
+        var s = _session!;
+        if (MarkCompleteIfDone(s))
+        {
+            if (_config.ChatFeedback)
+                Print($"{what}: nothing left to take off.{tail}");
+            return;
+        }
+
+        // Steps past the last piece do nothing, so "everything" is every action still queued (a step can take more than one).
+        var left = s.Slots.Sum(r => r.Queue.Count) + (s.WeaponDone ? 0 : 1);
+        var n    = Math.Min(count, left + s.PendingUndos);
+        for (var i = 0; i < n; ++i)
+        {
+            if (s.PendingUndos > 0)
+                s.PendingUndos--;
+            else
+                s.PendingSteps++;
+        }
+
+        if (_config.ChatFeedback)
+            Print(count == int.MaxValue ? $"{what}: everything comes off.{tail}" : $"{what}: {Pieces(n)} come{(n == 1 ? "s" : "")} off.{tail}");
+    }
+
+    /// <summary> Takes every piece that's left off, one step after another, starting a session if needed. </summary>
+    private void StripEverything(IPlayerCharacter player, string what)
+        => QueueGilSteps(player, int.MaxValue, what, []);
+
+    /// <summary> Puts back up to <paramref name="count"/> of the pieces that are off. </summary>
+    private void RedressGilSteps(int count, string what, List<string> notes)
+    {
+        var tail = notes.Count > 0 ? " " + string.Join(" ", notes) : string.Empty;
+        var n    = Math.Min(count, PiecesOff);
+        if (n <= 0)
+        {
+            if (_config.ChatFeedback)
+                Print($"{what}: nothing is off to put back on.{tail}");
+            return;
+        }
+
+        if (_pending != null)
+        {
+            _pending.EmoteSteps -= n;
+            return;
+        }
+
+        var s = _session!;
+        for (var i = 0; i < n; ++i)
+        {
+            if (s.PendingSteps > 0)
+                s.PendingSteps--;
+            else
+                s.PendingUndos++;
+        }
+
+        if (_config.ChatFeedback)
+            Print($"{what}: {Pieces(n)} go{(n == 1 ? "es" : "")} back on.{tail}");
     }
 
     // ---------------------------------------------------------------- session lifecycle
@@ -589,10 +1225,16 @@ public sealed class StripController : IDisposable
 
         _session = new Session
         {
+            DamageTerritory = _clientState.TerritoryType,
+            DamageContent   = _content.Current,
             Baseline      = baseline,
             Expected      = baseline.Clone(),
             BaseThreshold = Math.Max(1, baseThreshold),
-            Multiplier    = _config.MultiplierFor(template, _content.Current, CurrentRole),
+            Multiplier    = _config.MultiplierFor(template, _content.Current, CurrentJob, CurrentRole),
+            MaxHp         = maxHp,
+            StartContent  = _content.Current,
+            StartJob      = CurrentJob,
+            StartRole     = CurrentRole,
             Template      = template,
             Slots         = BuildSlotQueues(baseline, template),
             WeaponDone    = !template.HideWeaponAtEnd || !baseline.WeaponVisible,
@@ -612,7 +1254,7 @@ public sealed class StripController : IDisposable
         foreach (var cfg in configs)
         {
             var rt = new SlotRuntime(cfg);
-            if (cfg.Mode == StripMode.Strip)
+            if (cfg.Mode == StripMode.Strip && !cfg.IsBodyMod)
             {
                 // A slot that is already empty would make a step with no visible change, so it is skipped.
                 if (baseline.Get(cfg.Slot.JsonKey()) is not { } v || v.ItemId != NothingId(cfg.Slot))
@@ -622,7 +1264,7 @@ public sealed class StripController : IDisposable
             {
                 for (var i = 0; i < cfg.Stages.Count; ++i)
                     rt.Queue.Enqueue(SlotAction.Stage(i));
-                if (cfg.FinalStrip)
+                if (cfg.FinalStrip && !cfg.IsBodyMod)
                     rt.Queue.Enqueue(SlotAction.Strip);
             }
 
@@ -649,10 +1291,11 @@ public sealed class StripController : IDisposable
     private static bool Waiting(Session s, SlotRuntime r)
         => r.Queue.Count > 0
          && ActiveLink(s, r, r.Queue.Peek()) is { } link
-         && s.Slots.Any(p => p != r && p.Config.Slot == link.Slot && p.Queue.Any(a => a.Step == link.Step));
+         && s.Slots.Any(p => p != r && p.Config.Is(link) && p.Queue.Any(a => a.Step == link.Step));
 
     private (SlotRuntime? Slot, SlotAction Action, bool Weapon) NextAction(Session s)
     {
+        s.RoundRobinBefore = s.RoundRobin;
         if (_config.SequencingFor(s.Template) == SequencingMode.Consecutive)
         {
             // Drain each slot in order (all its stages, then its final strip) before moving to the next slot.
@@ -679,7 +1322,7 @@ public sealed class StripController : IDisposable
         // stuck, the first one goes on its own.
         if (s.Slots.FirstOrDefault(r => r.Queue.Count > 0) is { } stuck)
         {
-            _log.Warning($"{stuck.Config.Slot.DisplayName()} was waiting for a linked step that can't happen; it goes on its own.");
+            _log.Warning($"{s.Template.SlotName(stuck.Config)} was waiting for a linked step that can't happen; it goes on its own.");
             return (stuck, stuck.Queue.Dequeue(), false);
         }
 
@@ -705,13 +1348,13 @@ public sealed class StripController : IDisposable
 
         foreach (var other in s.Slots)
         {
-            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config.Slot, action.Step)))
+            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config, action.Step)))
                 continue;
 
             while (other.Queue.Count > 0)
             {
                 var next   = other.Queue.Dequeue();
-                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config.Slot, action.Step);
+                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config, action.Step);
                 RunWithLinked(s, other, next, run, depth + 1);
                 if (linked)
                     break;
@@ -722,7 +1365,11 @@ public sealed class StripController : IDisposable
     private void RunAction(int objectIndex, Session s, SlotRuntime slot, SlotAction action)
     {
         if (action.IsStrip)
-            StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
+        {
+            // Body (Mod) slots have nothing to take off (the editor and Normalize never give them a strip step).
+            if (!slot.Config.IsBodyMod)
+                StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
+        }
         else
             ApplyStage(objectIndex, slot.Config, action.StageIndex, s);
     }
@@ -735,21 +1382,28 @@ public sealed class StripController : IDisposable
         {
             if (!s.Complete)
             {
-                s.Complete = true;
+                s.Complete         = true;
+                s.ReachedFullStrip = true;
                 Print("Fully stripped.");
             }
 
             return;
         }
 
+        var record = new StepRecord(s.Expected.Clone(), new Dictionary<string, ModSettingsSnapshot>(s.ModCache), s.RoundRobinBefore, weapon);
         _selfWriting = true;
         try
         {
             if (weapon)
                 HideWeapon(objectIndex);
             else
-                RunWithLinked(s, slot!, action, (r, a) => RunAction(objectIndex, s, r, a));
+                RunWithLinked(s, slot!, action, (r, a) =>
+                {
+                    record.Actions.Add((r, a));
+                    RunAction(objectIndex, s, r, a);
+                });
 
+            s.History.Push(record);
             s.StepsTaken++;
             RefreshExpected(objectIndex, s);
         }
@@ -762,14 +1416,156 @@ public sealed class StripController : IDisposable
         MarkCompleteIfDone(s);
     }
 
+    /// <summary>
+    /// Undo the last strip step (healing or a redress emote): every slot it changed goes back to how it looked right before it, its
+    /// actions go back to the front of their slots' queues so they come off again next, and its Penumbra changes are put back.
+    /// </summary>
+    private void UndoStep(int objectIndex)
+    {
+        var s = _session!;
+        if (!s.History.TryPop(out var rec))
+            return;
+
+        _selfWriting = true;
+        try
+        {
+            for (var i = rec.Actions.Count - 1; i >= 0; --i)
+                rec.Actions[i].Slot.Queue.PushFront(rec.Actions[i].Action);
+            s.RoundRobin = rec.RoundRobinBefore;
+
+            var (_, curState) = _glamourer.GetState(objectIndex, GlamourerKey);
+            var current = AppearanceSnapshot.FromGlamourerState(curState);
+            var names   = new List<string>();
+            foreach (var cfg in rec.Actions.Select(a => a.Slot.Config).Distinct())
+            {
+                // Body (Mod) slots only changed Penumbra settings, which are put back below.
+                var slot = cfg.Slot;
+                if (cfg.IsBodyMod)
+                {
+                    names.Add(s.Template.SlotName(cfg));
+                    continue;
+                }
+
+                names.Add(slot.DisplayName());
+                var key = slot.JsonKey();
+                if (rec.Before.Get(key) is { } want && current?.Get(key) != want)
+                {
+                    var r = WriteSlot(objectIndex, key, want, GlamourerKey, WriteFlags);
+                    if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
+                        Print($"Glamourer refused to put {slot.DisplayName()} back on: {r}.");
+                }
+
+                if (slot == ManagedSlot.Head && rec.Before.VisorToggled is { } visor && current?.VisorToggled != visor)
+                    _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaVisorState, visor, GlamourerKey, WriteFlags);
+
+                // Advanced dyes: Glamourer dropped them when the item changed, so the item gets back the ones it had before.
+                if (!slot.IsBonus())
+                {
+                    var dyes = AdvancedDyes.Filter(rec.Before.Materials, k => AdvancedDyes.IsForSlot(k, slot));
+                    if (dyes != null || s.AnyAdvancedDyes)
+                        AdvancedDyes.Set(_glamourer, objectIndex, GlamourerKey, k => AdvancedDyes.IsForSlot(k, slot), dyes);
+                }
+            }
+
+            if (rec.Weapon)
+            {
+                s.WeaponDone = false;
+                _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, true, GlamourerKey, WriteFlags);
+                names.Add("weapon");
+            }
+
+            // Penumbra: each mod the step changed gets the settings it had before the step.
+            var redraw = false;
+            foreach (var (mod, now) in s.ModCache.ToList())
+            {
+                var before = rec.ModsBefore.TryGetValue(mod, out var b) ? b : s.ModOriginal.GetValueOrDefault(mod);
+                if (before == null || ReferenceEquals(before, now) || !_penumbra.IsAvailable)
+                    continue;
+
+                if (_penumbra.SetTemporaryModSettings(objectIndex, mod, before.Enabled, before.Priority, before.Options, PenumbraKey) == PenumbraEc.Success)
+                {
+                    redraw = true;
+                    if (rec.ModsBefore.ContainsKey(mod))
+                        s.ModCache[mod] = before;
+                    else
+                        s.ModCache.Remove(mod);
+                }
+            }
+
+            if (redraw)
+                _penumbra.Redraw(objectIndex);
+
+            s.StepsTaken--;
+            s.Complete   = false;
+            RefreshExpected(objectIndex, s);
+            if (_config.ChatFeedback)
+                Print($"Put back on: {string.Join(", ", names)}.");
+        }
+        finally
+        {
+            _selfWriting = false;
+        }
+    }
+
+    /// <summary>
+    /// Out of combat, with every piece on and nothing queued: why the session should end now, or null to keep it. Combat always keeps
+    /// it (the caller checks), and so does damage building up towards the first piece while you're still where you took it.
+    /// - Healing or redress emotes put everything back on and no damage is counted: it ends.
+    /// - Damage is counted but nothing came off (or everything went back on): in the overworld (fields, towns, housing: anywhere
+    ///   that isn't a duty) it ends after 10 seconds out of combat, since fights there come and go. In duties and PvP it ends only
+    ///   once you've left the zone of the last damage, since more damage is likely soon (for example between pulls in a dungeon).
+    /// </summary>
+    /// <summary> In open world field zones (outside resting areas), how long you must be out of combat before the session ends. </summary>
+    private const double FieldIdleSeconds = 30;
+
+    /// <summary>
+    /// Out of combat (the caller checks), why the session should end now, or null to keep it. It only ends with nothing off and nothing
+    /// queued, whatever damage is counted towards the next piece. Then:
+    /// - duties and PvP keep it until you've left the zone where it last saw damage (or started), since more damage is likely soon;
+    /// - sanctuaries (cities, housing, inns, resting areas) end it at once, unless the last damage was in a field;
+    /// - open world field zones, and sanctuaries reached after damage in a field, end it after 30 seconds out of combat.
+    /// </summary>
+    private string? IdleEndReason(Session s)
+    {
+        if (s.StepsTaken != 0 || s.PendingSteps != 0 || s.PendingUndos != 0 || s.History.Count != 0)
+            return null;
+
+        var outOfCombat = _outOfCombatSince is { } since ? (DateTime.UtcNow - since).TotalSeconds : 0;
+        if (_content.Current != ContentCategory.Overworld)
+        {
+            if (_clientState.TerritoryType == s.DamageTerritory)
+                return null;
+
+            // A session from the overworld that loads into a duty (for example a treasure map portal, or queueing into a dungeon
+            // before the 30 seconds were up) carries on there: more damage is coming. The duty becomes its zone, so leaving the duty
+            // ends it as usual (0.3.0).
+            if (s.DamageContent == ContentCategory.Overworld)
+            {
+                s.DamageTerritory = _clientState.TerritoryType;
+                s.DamageContent   = _content.Current;
+                s.DamageInField   = false;
+                _log.Information($"Session carried into {_content.Current} ({_content.CurrentDutyName}).");
+                return null;
+            }
+
+            return "left the duty with nothing off";
+        }
+        // Damage last taken in a field keeps the 30 seconds going through sanctuaries too (for example a camp between two treasure
+        // map fights), so passing through one doesn't end the session early.
+        if (_content.InSanctuary && !s.DamageInField)
+            return "nothing off";
+        return outOfCombat >= FieldIdleSeconds ? "out of combat with nothing off" : null;
+    }
+
     /// <summary> True once every slot's queue is empty and the weapon is done. Marks the session complete (once) and drops any queued steps. </summary>
     private bool MarkCompleteIfDone(Session s)
     {
-        if (s.Slots.Any(r => r.Queue.Count > 0) || !s.WeaponDone)
+        if (s.Slots.Any(r => r.Queue.Count > 0) || !s.WeaponDone || s.PendingUndos > 0)
             return false;
 
         s.PendingSteps = 0;
         s.Accumulator  = 0;
+        s.ReachedFullStrip = true;
         if (!s.Complete)
         {
             s.Complete = true;
@@ -789,6 +1585,12 @@ public sealed class StripController : IDisposable
 
     private void StripSlot(int objectIndex, ManagedSlot slot, StripTarget target)
     {
+        if (slot.IsBonus())
+        {
+            Report(_glamourer.SetBonusItem(objectIndex, GlamourerIpc.BonusSlotGlasses, 0, GlamourerKey, WriteFlags), $"strip {slot.DisplayName()}");
+            return;
+        }
+
         var itemId = target == StripTarget.SmallclothesNpc ? SmallclothesId(slot) : 0ul;
         var ec     = _glamourer.SetItem(objectIndex, (byte)slot, itemId, 0, 0, GlamourerKey, WriteFlags);
         if (ec == GlamourerEc.ItemInvalid && itemId != 0)
@@ -803,6 +1605,9 @@ public sealed class StripController : IDisposable
     /// <summary> Glamourer's id for "Nothing": uint.MaxValue - 128 - slot (Glamourer/Services/ItemManager.cs). </summary>
     private static ulong NothingId(ManagedSlot slot)
     {
+        if (slot.IsBonus())
+            return 0;
+
         var s = slot == ManagedSlot.LFinger ? (uint)ManagedSlot.RFinger : (uint)slot;
         return uint.MaxValue - 128u - s;
     }
@@ -821,8 +1626,18 @@ public sealed class StripController : IDisposable
         var stage = slot.Stages[stageIndex];
         switch (stage.Type)
         {
+            case StageType.ItemSwap or StageType.Visor when slot.IsBodyMod:
+                // Not gear: Body (Mod) slots only run Penumbra stages (Normalize turns anything else into a mod stage).
+                break;
             case StageType.ItemSwap:
             {
+                if (slot.Slot.IsBonus())
+                {
+                    Report(_glamourer.SetBonusItem(objectIndex, GlamourerIpc.BonusSlotGlasses, stage.ItemId, GlamourerKey, WriteFlags),
+                        $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
+                    break;
+                }
+
                 var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, WriteFlags);
                 Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
                 if (ec == GlamourerEc.Success)
@@ -837,6 +1652,12 @@ public sealed class StripController : IDisposable
                         s.AnyAdvancedDyes = true;
                 }
 
+                break;
+            }
+            case StageType.Visor:
+            {
+                var ec = _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaVisorState, stage.VisorOn, GlamourerKey, WriteFlags);
+                Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1} (visor {(stage.VisorOn ? "on" : "off")})");
                 break;
             }
             case StageType.ModToggle:
@@ -872,8 +1693,10 @@ public sealed class StripController : IDisposable
         // the mod's priority are kept. Penumbra resets any group we leave out to its default (Api/Temporary.cs remarks).
         if (!s.ModCache.TryGetValue(modDirectory, out var current))
         {
-            var (valid, collection, _) = _penumbra.GetCollectionForObject(objectIndex);
+            var (valid, collection, collectionName) = _penumbra.GetCollectionForObject(objectIndex);
             var (ec, settings) = valid ? _penumbra.GetEffectiveModSettings(collection, modDirectory, PenumbraKey) : (PenumbraEc.InvalidArgument, null);
+            _log.Information($"Penumbra '{modDirectory}': read from collection '{collectionName}' (object valid {valid}): {ec}, "
+                           + (settings == null ? "no settings (mod treated as off with default options)" : DescribeSettings(settings)));
             if (ec != PenumbraEc.Success)
             {
                 Print($"Penumbra could not read mod '{modDirectory}': {ec}.");
@@ -881,11 +1704,33 @@ public sealed class StripController : IDisposable
             }
 
             current = settings ?? new ModSettingsSnapshot(false, 0, new Dictionary<string, IReadOnlyList<string>>());
+            s.ModOriginal.TryAdd(modDirectory, current);
         }
 
         var options = new Dictionary<string, IReadOnlyList<string>>(current.Options);
         if (group != null && values != null)
             options[group] = values.ToList();
+
+        // Penumbra puts every group we don't send back to its default, so the log says which groups that would be (diagnostics for
+        // Body (Mod) stages: a body mod that lost its other options' files crashed the game in 0.1.14).
+        var available = _penumbra.GetAvailableModSettings(modDirectory);
+        var missing   = available?.Keys.Where(g => !options.ContainsKey(g)).ToList() ?? [];
+        _log.Information($"Penumbra '{modDirectory}': setting {(enabled ? "on" : "off")}, "
+                       + $"{(group == null ? "no group change" : $"group '{group}'")}: {DescribeSettings(new ModSettingsSnapshot(enabled, current.Priority, options))}"
+                       + (missing.Count > 0 ? $"; groups not reported by Penumbra, which go back to their defaults: [{string.Join(", ", missing)}]" : string.Empty)
+                       + (available == null ? "; Penumbra didn't list the mod's groups" : $"; mod has {available.Count} group(s)"));
+
+        // Penumbra's API names options by their text, so two options with the same name in one group can't be told apart: sending the
+        // name back turns on only the first of them. A body mod with two "Body Materials" options lost its body material that way,
+        // which made the body invisible or crashed the game's renderer. Such a change is skipped, with a message saying what to rename.
+        if (enabled && DuplicateSelections(available, options) is { Count: > 0 } clashes)
+        {
+            Print($"Skipped a change to '{modDirectory}': {string.Join("; ", clashes)}. Penumbra can't tell options with the same name apart, "
+                + "so changing this mod would turn one of them off and could break your body. Rename one of them in Penumbra "
+                + "(the mod's Edit Mod tab) so each option has its own name, then try again.");
+            _log.Warning($"Penumbra '{modDirectory}': skipped, duplicate option names in use: {string.Join("; ", clashes)}");
+            return false;
+        }
 
         var result = _penumbra.SetTemporaryModSettings(objectIndex, modDirectory, enabled, current.Priority, options, PenumbraKey);
         if (result != PenumbraEc.Success)
@@ -898,6 +1743,30 @@ public sealed class StripController : IDisposable
         s.AnyPenumbraChange = true;
         return true;
     }
+
+    /// <summary> Selected options whose name is used by more than one option of the same group, as "group: option" texts. </summary>
+    internal static List<string> DuplicateSelections(IReadOnlyDictionary<string, (string[] Options, int GroupType)>? available,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> options)
+    {
+        var ret = new List<string>();
+        if (available == null)
+            return ret;
+
+        foreach (var (group, selected) in options)
+        {
+            if (!available.TryGetValue(group, out var g))
+                continue;
+
+            var dupes = g.Options.GroupBy(o => o).Where(x => x.Count() > 1).Select(x => x.Key).ToHashSet();
+            ret.AddRange(selected.Distinct().Where(dupes.Contains).Select(o => $"\"{group}\" has more than one option called \"{o}\""));
+        }
+
+        return ret;
+    }
+
+    private static string DescribeSettings(ModSettingsSnapshot settings)
+        => $"enabled {settings.Enabled}, priority {settings.Priority}, "
+         + string.Join("; ", settings.Options.Select(kv => $"{kv.Key} = [{string.Join(", ", kv.Value)}]"));
 
     private void Report(GlamourerEc ec, string what)
     {
@@ -977,16 +1846,20 @@ public sealed class StripController : IDisposable
             var current = AppearanceSnapshot.FromGlamourerState(curState);
             foreach (var (key, value) in target.Slots)
             {
-                if (current?.Get(key) == value || !TryGetApiSlot(key, out var apiSlot))
+                if (current?.Get(key) == value)
                     continue;
 
-                var r = _glamourer.SetItem(idx, apiSlot, value.ItemId, value.Stain1, value.Stain2, 0, GlamourerIpc.FlagOnce);
-                if (r != GlamourerEc.Success)
+                var r = WriteSlot(idx, key, value, 0, GlamourerIpc.FlagOnce);
+                if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
                     _log.Warning($"Could not restore {key}: {r}.");
             }
 
             if (current != null && current.WeaponVisible != target.WeaponVisible)
                 _glamourer.SetMetaState(idx, GlamourerIpc.MetaWeaponState, target.WeaponVisible, 0, GlamourerIpc.FlagOnce);
+
+            // Visor stages: put the visor back the way the outfit had it.
+            if (target.VisorToggled is { } visor && current?.VisorToggled != visor)
+                _glamourer.SetMetaState(idx, GlamourerIpc.MetaVisorState, visor, 0, GlamourerIpc.FlagOnce);
 
             // 2b. Advanced dyes on gear: Glamourer drops them when a slot's item changes, so stripped slots lost theirs. Put the
             //     baseline's back, and take off any a stage left on an item that is also in the baseline.
@@ -1022,6 +1895,17 @@ public sealed class StripController : IDisposable
             Print($"Redressed ({reason}).");
     }
 
+    /// <summary> Put one slot of a snapshot (keyed like <see cref="AppearanceSnapshot.Slots"/>) back on. NothingDone for unknown keys. </summary>
+    private GlamourerEc WriteSlot(int objectIndex, string key, SlotValue value, uint glamourerKey, ulong flags)
+    {
+        if (key == AppearanceKeys.Facewear)
+            return _glamourer.SetBonusItem(objectIndex, GlamourerIpc.BonusSlotGlasses, value.ItemId, glamourerKey, flags);
+
+        return TryGetApiSlot(key, out var apiSlot)
+            ? _glamourer.SetItem(objectIndex, apiSlot, value.ItemId, value.Stain1, value.Stain2, glamourerKey, flags)
+            : GlamourerEc.NothingDone;
+    }
+
     private static bool TryGetApiSlot(string key, out byte slot)
     {
         switch (key)
@@ -1030,7 +1914,7 @@ public sealed class StripController : IDisposable
             case "OffHand":  slot = GlamourerIpc.SlotOffHand; return true;
         }
 
-        if (Enum.TryParse<ManagedSlot>(key, out var managed))
+        if (Enum.TryParse<ManagedSlot>(key, out var managed) && managed.IsGear() && !managed.IsBonus())
         {
             slot = (byte)managed;
             return true;
@@ -1079,7 +1963,7 @@ public sealed class StripController : IDisposable
         if (ec != GlamourerEc.Success || AppearanceSnapshot.FromGlamourerState(state) is not { } current)
             return;
 
-        var changed = Enum.GetValues<ManagedSlot>()
+        var changed = ManagedSlotExtensions.DefaultOrder
             .Select(m => m.JsonKey())
             .Where(k => current.Get(k) != s.Expected.Get(k))
             .ToList();
@@ -1140,11 +2024,11 @@ public sealed class StripController : IDisposable
         {
             foreach (var key in redressed)
             {
-                if (s.Expected.Get(key) is not { } want || !TryGetApiSlot(key, out var apiSlot))
+                if (s.Expected.Get(key) is not { } want)
                     continue;
 
-                var r = _glamourer.SetItem(objectIndex, apiSlot, want.ItemId, want.Stain1, want.Stain2, GlamourerKey, WriteFlags);
-                if (r != GlamourerEc.Success)
+                var r = WriteSlot(objectIndex, key, want, GlamourerKey, WriteFlags);
+                if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
                     _log.Warning($"Could not re-strip {key}: {r}.");
             }
 
@@ -1267,6 +2151,39 @@ public sealed class StripController : IDisposable
         /// <summary> Damage was counted in this session. Sessions started by emotes alone are not ended by "out of combat". </summary>
         public bool HadCombat;
         public int StepsTaken;
+
+        /// <summary> Steps to undo (healing or redress emotes), run one at a time like strip steps. Never above 0 together with PendingSteps. </summary>
+        public int PendingUndos;
+
+        /// <summary> Every step done and not undone, the last on top. </summary>
+        public readonly Stack<StepRecord> History = new();
+
+        /// <summary> The thresholds of the damage pools that filled up, so healing back into one uses its own threshold. </summary>
+        public readonly Stack<double> PoolThresholds = new();
+
+        /// <summary> Fully stripped at least once this session (for "Do not redress once fully stripped"). </summary>
+        public bool ReachedFullStrip;
+
+        /// <summary> The zone where damage was last counted. </summary>
+        public uint DamageTerritory;
+
+        /// <summary> What the threshold was worked out from when the session started, to follow live edits to it. </summary>
+        public uint MaxHp;
+        public ContentCategory StartContent;
+        public uint? StartJob;
+        public RoleType? StartRole;
+
+        /// <summary> The content type of <see cref="DamageTerritory"/>. </summary>
+        public ContentCategory DamageContent;
+
+        /// <summary> The last damage was taken in an open world field, outside a sanctuary. </summary>
+        public bool DamageInField;
+
+        /// <summary> RoundRobin before the last NextAction, so an undone step comes off again next. </summary>
+        public int RoundRobinBefore;
+
+        /// <summary> Each Penumbra mod's settings before Stripher first touched it this session. </summary>
+        public readonly Dictionary<string, ModSettingsSnapshot> ModOriginal = new();
         public bool AnyPenumbraChange;
         public bool AnyAdvancedDyes;
         public readonly Dictionary<string, ModSettingsSnapshot> ModCache = new();
@@ -1275,7 +2192,52 @@ public sealed class StripController : IDisposable
     private sealed class SlotRuntime(SlotConfig config)
     {
         public readonly SlotConfig Config = config;
-        public readonly Queue<SlotAction> Queue = new();
+        public readonly ActionQueue Queue = new();
+    }
+
+    /// <summary> A queue that an undone action can go back to the front of. </summary>
+    private sealed class ActionQueue : IEnumerable<SlotAction>
+    {
+        private readonly LinkedList<SlotAction> _items = new();
+
+        public int Count
+            => _items.Count;
+
+        public void Enqueue(SlotAction a)
+            => _items.AddLast(a);
+
+        public void PushFront(SlotAction a)
+            => _items.AddFirst(a);
+
+        public SlotAction Peek()
+            => _items.First!.Value;
+
+        public SlotAction Dequeue()
+        {
+            var v = _items.First!.Value;
+            _items.RemoveFirst();
+            return v;
+        }
+
+        public IEnumerator<SlotAction> GetEnumerator()
+            => _items.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+            => GetEnumerator();
+    }
+
+    /// <summary> One strip step as it happened, with what it takes to undo it. </summary>
+    private sealed class StepRecord(AppearanceSnapshot before, Dictionary<string, ModSettingsSnapshot> modsBefore, int roundRobinBefore, bool weapon)
+    {
+        /// <summary> Glamourer's state (Stripher's view of it) right before the step. </summary>
+        public readonly AppearanceSnapshot Before = before;
+
+        public readonly Dictionary<string, ModSettingsSnapshot> ModsBefore = modsBefore;
+        public readonly int RoundRobinBefore = roundRobinBefore;
+        public readonly bool Weapon = weapon;
+
+        /// <summary> The slot actions in the order they ran (a linked step can run several). </summary>
+        public readonly List<(SlotRuntime Slot, SlotAction Action)> Actions = [];
     }
 
     private readonly record struct SlotAction(int Kind, int StageIndex)

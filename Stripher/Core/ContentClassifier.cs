@@ -32,6 +32,26 @@ public sealed class ContentClassifier(IDataManager data, IClientState clientStat
         }
     }
 
+    /// <summary> TerritoryIntendedUse sheet row for open world field zones (towns are 0, inns 2, housing 13 and 14). </summary>
+    private const uint IntendedUseOpenWorld = 1;
+
+    /// <summary>
+    /// Whether you're somewhere peaceful outside duties: a resting area (the game's own sanctuary flag, which also covers the camps
+    /// and aetheryte plazas inside field zones), or a zone that isn't an open world field (cities, housing, inns).
+    /// </summary>
+    public unsafe bool InSanctuary
+    {
+        get
+        {
+            var info = FFXIVClientStructs.FFXIV.Client.Game.UI.TerritoryInfo.Instance();
+            if (info != null && info->InSanctuary)
+                return true;
+
+            return !(data.GetExcelSheet<TerritoryType>().TryGetRow(clientState.TerritoryType, out var t)
+                  && t.TerritoryIntendedUse.RowId == IntendedUseOpenWorld);
+        }
+    }
+
     public ContentCategory Current
     {
         get

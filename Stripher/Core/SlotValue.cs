@@ -14,6 +14,9 @@ public sealed class AppearanceSnapshot
 
     public bool WeaponVisible { get; set; } = true;
 
+    /// <summary> Equipment.Visor.IsToggled. Null when Glamourer's state didn't say. </summary>
+    public bool? VisorToggled { get; set; }
+
     /// <summary> Glamourer's advanced dyes ("Materials") at the time of the snapshot, or null. Only kept for the baseline. </summary>
     public JObject? Materials { get; set; }
 
@@ -43,6 +46,14 @@ public sealed class AppearanceSnapshot
         if (equipment["Weapon"] is JObject weapon && weapon["Show"] is { } show)
             ret.WeaponVisible = show.Value<bool>();
 
+        if (equipment["Visor"] is JObject visor && visor["IsToggled"] is { } toggled)
+            ret.VisorToggled = toggled.Value<bool>();
+
+        // Facewear is a bonus item: { "Bonus": { "Glasses": { "BonusId": n, "Apply": bool } } } (Glamourer/Designs/DesignBase.cs,
+        // SerializeBonusItems). BonusId 0 is "Nothing". It has no dyes.
+        if (state["Bonus"] is JObject bonus && bonus[AppearanceKeys.Facewear] is JObject glasses && glasses["BonusId"] is { } bonusId)
+            ret.Slots[AppearanceKeys.Facewear] = new SlotValue(bonusId.Value<ulong>(), 0, 0);
+
         ret.Materials = AdvancedDyes.MaterialsOf(state)?.DeepClone() as JObject;
 
         return ret;
@@ -53,7 +64,7 @@ public sealed class AppearanceSnapshot
 
     public AppearanceSnapshot Clone()
     {
-        var ret = new AppearanceSnapshot { WeaponVisible = WeaponVisible, Materials = Materials };
+        var ret = new AppearanceSnapshot { WeaponVisible = WeaponVisible, VisorToggled = VisorToggled, Materials = Materials };
         foreach (var (k, v) in Slots)
             ret.Slots[k] = v;
         return ret;

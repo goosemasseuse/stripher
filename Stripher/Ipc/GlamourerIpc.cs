@@ -20,7 +20,11 @@ public sealed class GlamourerIpc : IDisposable
     public const ulong FlagCustomize = 0x04;
 
     // Glamourer.Api.Enums.MetaFlag
+    public const ulong MetaVisorState  = 0x04;
     public const ulong MetaWeaponState = 0x08;
+
+    // Glamourer.Api.Enums.ApiBonusSlot
+    public const byte BonusSlotGlasses = 1;
 
     // Glamourer.Api.Enums.ApiEquipSlot for the weapons.
     public const byte SlotMainHand = 1;
@@ -32,6 +36,7 @@ public sealed class GlamourerIpc : IDisposable
     private readonly ICallGateSubscriber<int, uint, (int, JObject?)>                            _getState;
     private readonly ICallGateSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int> _setItem;
     private readonly ICallGateSubscriber<int, ulong, bool, uint, ulong, int>                    _setMetaState;
+    private readonly ICallGateSubscriber<int, byte, ulong, uint, ulong, int>                    _setBonusItem;
     private readonly ICallGateSubscriber<int, uint, ulong, int>                                 _revertState;
     private readonly ICallGateSubscriber<int, uint, ulong, int>                                 _reapplyState;
     private readonly ICallGateSubscriber<int, uint, int>                                        _unlockState;
@@ -58,6 +63,9 @@ public sealed class GlamourerIpc : IDisposable
         _getState     = pi.GetIpcSubscriber<int, uint, (int, JObject?)>("Glamourer.GetState");
         _setItem      = pi.GetIpcSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int>("Glamourer.SetItem.V3");
         _setMetaState = pi.GetIpcSubscriber<int, ulong, bool, uint, ulong, int>("Glamourer.SetMetaState");
+        // Glamourer.Api 2.8.2 IpcSubscribers SetBonusItem: (int objectIndex, ApiBonusSlot (byte) slot, ulong bonusItemId, uint key,
+        // ApplyFlag flags) -> GlamourerApiEc. Id 0 is the slot's "Nothing" item (Glamourer/Services/ItemManager.cs, IsBonusItemValid).
+        _setBonusItem = pi.GetIpcSubscriber<int, byte, ulong, uint, ulong, int>("Glamourer.SetBonusItem");
         _revertState  = pi.GetIpcSubscriber<int, uint, ulong, int>("Glamourer.RevertState");
         _reapplyState = pi.GetIpcSubscriber<int, uint, ulong, int>("Glamourer.ReapplyState");
         _unlockState  = pi.GetIpcSubscriber<int, uint, int>("Glamourer.UnlockState");
@@ -135,6 +143,10 @@ public sealed class GlamourerIpc : IDisposable
     public GlamourerEc SetItem(int objectIndex, byte slot, ulong itemId, byte stain1, byte stain2, uint key, ulong flags)
         // A List<byte> (not byte[]) so that Dalamud's IPC type conversion serializes it as a JSON array into IReadOnlyList<byte>.
         => (GlamourerEc)_setItem.InvokeFunc(objectIndex, slot, itemId, new List<byte> { stain1, stain2 }, key, flags);
+
+    /// <summary> Facewear. bonusItemId 0 means "Nothing". </summary>
+    public GlamourerEc SetBonusItem(int objectIndex, byte slot, ulong bonusItemId, uint key, ulong flags)
+        => (GlamourerEc)_setBonusItem.InvokeFunc(objectIndex, slot, bonusItemId, key, flags);
 
     public GlamourerEc SetMetaState(int objectIndex, ulong metaFlags, bool value, uint key, ulong flags)
         => (GlamourerEc)_setMetaState.InvokeFunc(objectIndex, metaFlags, value, key, flags);

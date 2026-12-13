@@ -25,6 +25,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static INotificationManager Notifications { get; private set; } = null!;
     [PluginService] internal static ITextureProvider TextureProvider { get; private set; } = null!;
     [PluginService] internal static IGameInteropProvider GameInterop { get; private set; } = null!;
+    [PluginService] internal static IDtrBar DtrBar { get; private set; } = null!;
 
     private const string CommandName = "/stripher";
 
@@ -39,14 +40,27 @@ public sealed class Plugin : IDalamudPlugin
     public StandardDyePreview StandardDyePreview { get; }
     public HonorificIpc Honorific { get; }
     public EmoteCatalog Emotes { get; }
+    public JobCatalog Jobs { get; }
+    public LifetimeRecords Records { get; }
     public EmoteWatcher EmoteWatcher { get; }
+    public HealWatcher HealWatcher { get; }
+    public GilWatcher GilWatcher { get; }
 
     public readonly WindowSystem WindowSystem = new("Stripher");
     private ConfigWindow ConfigWindow { get; }
+    private QuickStatsWindow QuickWindow { get; }
+    private ServerInfoBar InfoBar { get; }
+
+    /// <summary> "Show the quick stats window" as it was last frame. </summary>
+    private bool _quickWindowSetting;
 
     public Plugin()
     {
-        Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        var saved = PluginInterface.GetPluginConfig() as Configuration;
+        Configuration = saved ?? new Configuration();
+        // A new install has nothing to compare with, so it doesn't get the "What's New" window.
+        if (saved == null)
+            Configuration.LastSeenChangelog = ChangelogWindow.Version;
         Configuration.Normalize();
 
         Glamourer  = new GlamourerIpc(PluginInterface);
@@ -75,14 +89,28 @@ public sealed class Plugin : IDalamudPlugin
         Honorific = new HonorificIpc(PluginInterface);
         Emotes    = new EmoteCatalog(DataManager);
         Controller.Emotes    = Emotes;
+        Records              = new LifetimeRecords(PluginInterface, Log);
+        Controller.Records   = Records;
+        Jobs                 = new JobCatalog(DataManager);
+        Controller.Jobs      = Jobs;
         Controller.Honorific = Honorific;
         EmoteWatcher = new EmoteWatcher(GameInterop, ObjectTable, Log);
         EmoteWatcher.EmoteOnMe += Controller.OnEmoteOnMe;
+        HealWatcher = new HealWatcher(GameInterop, ObjectTable, Log);
+        HealWatcher.HealOnMe += Controller.OnHealOnMe;
+        Controller.HealSourcesKnown = () => HealWatcher.Available;
+        GilWatcher = new GilWatcher(Framework, Condition, ClientState, Log);
+        GilWatcher.TradeGil += Controller.OnTradeGil;
 
         SyncWatcher = new SyncedPlayerWatcher(Configuration, Controller, PluginInterface, Framework, ObjectTable, ClientState, Notifications, Log);
 
         ConfigWindow = new ConfigWindow(this, DataManager);
         WindowSystem.AddWindow(ConfigWindow);
+        QuickWindow = new QuickStatsWindow(this, ConfigWindow) { IsOpen = Configuration.ShowQuickWindow };
+        _quickWindowSetting = Configuration.ShowQuickWindow;
+        WindowSystem.AddWindow(QuickWindow);
+        WindowSystem.AddWindow(new ChangelogWindow(this));
+        InfoBar = new ServerInfoBar(this, DtrBar, Framework);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -90,7 +118,8 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "Open the settings window.\n"
                         + "/stripher redress → Put your outfit back to how it was when stripping started. Stays armed.\n"
                         + "/stripher panic → Redress immediately and disarm until resumed.\n"
-                        + "/stripher resume → Re-arm after a panic (alias: /stripher unpanic).",
+                        + "/stripher resume → Re-arm after a panic (alias: /stripher unpanic).\n"
+                        + "/stripher stats → Show or hide the quick stats window.",
         });
 
         PluginInterface.UiBuilder.Draw         += DrawUi;
@@ -105,9 +134,14 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi   -= ToggleConfigUi;
         CommandManager.RemoveHandler(CommandName);
 
+        InfoBar.Dispose();
         WindowSystem.RemoveAllWindows();
         EmoteWatcher.EmoteOnMe -= Controller.OnEmoteOnMe;
         EmoteWatcher.Dispose();
+        HealWatcher.HealOnMe -= Controller.OnHealOnMe;
+        HealWatcher.Dispose();
+        GilWatcher.TradeGil -= Controller.OnTradeGil;
+        GilWatcher.Dispose();
         Automation.Dispose();
         SyncWatcher.Dispose();
         ConfigWindow.Dispose();
@@ -123,6 +157,22 @@ public sealed class Plugin : IDalamudPlugin
 
     private void DrawUi()
     {
+        // The quick stats window follows its setting when the setting changes (tick box, /stripher stats, server info bar). When the
+        // window was closed some other way (its X button, Esc), the setting is unticked instead. Comparing with last frame's setting
+        // tells the two apart: the X button closes the window before Dalamud calls its OnClose, so syncing every frame reopened it.
+        var want = Configuration.ShowQuickWindow;
+        if (want != _quickWindowSetting)
+        {
+            QuickWindow.IsOpen  = want;
+            _quickWindowSetting = want;
+        }
+        else if (want && !QuickWindow.IsOpen)
+        {
+            Configuration.ShowQuickWindow = false;
+            _quickWindowSetting           = false;
+            Configuration.Save();
+        }
+
         WindowSystem.Draw();
         // A dye dropdown keeps its live preview going while it is drawn; once it isn't (closed, or the window closed), it ends.
         StandardDyePreview.EndFrame();
@@ -146,12 +196,19 @@ public sealed class Plugin : IDalamudPlugin
             case "unpanic":
                 Controller.CommandResume();
                 break;
+            case "stats":
+                Configuration.ShowQuickWindow = !Configuration.ShowQuickWindow;
+                Configuration.Save();
+                break;
             default:
-                ChatGui.Print("[Stripher] Usage: /stripher [redress | panic | resume]");
+                ChatGui.Print("[Stripher] Usage: /stripher [redress | panic | resume | stats]");
                 break;
         }
     }
 
     public void ToggleConfigUi()
         => ConfigWindow.Toggle();
+
+    public void ToggleConfigOn(ConfigWindow.Tab tab)
+        => ConfigWindow.ToggleOn(tab);
 }

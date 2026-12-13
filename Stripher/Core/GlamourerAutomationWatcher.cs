@@ -24,8 +24,12 @@ namespace Stripher.Core;
 /// </summary>
 public sealed class GlamourerAutomationWatcher : IDisposable
 {
-    private const double PollSeconds     = 2;
-    private const double FastPollSeconds = 0.5;
+    // Glamourer writes automation.json 10 seconds after the last automation change (Glamourer's AutoDesignManager.Save calls
+    // SaveService.DelaySave, whose standard delay is 10 seconds in release builds: OtterGui Classes/SaveService.cs, StandardDelay), so
+    // that's the soonest a change can be seen. Checking the file's time stamp is cheap, so it's checked 4 times a second to add as
+    // little as possible on top (0.3.0; it was every 2 seconds).
+    private const double PollSeconds     = 0.25;
+    private const double FastPollSeconds = 0.25;
 
     /// <summary> Set by the plugin: true while Stripher waits for Glamourer to save automation.json, so the file is checked more often. </summary>
     public Func<bool>? FastPoll { get; set; }

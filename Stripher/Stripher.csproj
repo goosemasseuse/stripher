@@ -2,11 +2,11 @@
 <!-- Same structure as goatcorp/SamplePlugin (Dalamud.NET.Sdk 15 / API 15). -->
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Author>Foxxy (goosemasseuse)</Author>
     <Name>Stripher</Name>
-    <Punchline>Auto strip as you "take damage" to your Glamourer outfit in combat.</Punchline>
-    <Description>Stripher empties or replaces your Glamourer gear slots one at a time as you take cumulative damage in combat, or as other players do chosen emotes on you. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for "damaged clothing" mod stages), and so is Honorific (for a "Strip in X Turns" title).</Description>
+    <Punchline>Auto strip when you get paid, emoted on or take damage in combat.</Punchline>
+    <Description>Stripher empties or replaces your Glamourer gear slots one at a time, stripping you when you get paid, emoted on or as you take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra (for "damaged clothing" mod stages) and Honorific (for strip and redress progress titles) are optional.</Description>
     <RepoUrl>https://github.com/goosemasseuse/stripher</RepoUrl>
     <IconUrl>https://raw.githubusercontent.com/goosemasseuse/stripher/main/images/icon.png</IconUrl>
     <Tags>glamourer;roleplay;appearance</Tags>
@@ -16,6 +16,11 @@
   <ItemGroup>
     <!-- Dalamud shows images/icon.png next to the DLL as the plugin's icon in the installer. -->
     <Content Include="..\images\icon.png" Link="images\icon.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Visible>false</Visible>
+    </Content>
+    <!-- Shown at the top of the "What's New" window (Windows/ChangelogWindow.cs). -->
+    <Content Include="..\images\logo.png" Link="images\logo.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Visible>false</Visible>
     </Content>

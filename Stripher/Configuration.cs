@@ -7,7 +7,10 @@ using Newtonsoft.Json.Linq;
 
 namespace Stripher;
 
-/// <summary> The 10 managed gear slots. Values match Glamourer.Api's ApiEquipSlot (and Penumbra.GameData's EquipSlot). </summary>
+/// <summary>
+/// The managed slots: the 10 gear slots, whose values match Glamourer.Api's ApiEquipSlot (and Penumbra.GameData's EquipSlot), and
+/// Facewear, which Glamourer keeps apart as a "bonus item" (ApiBonusSlot.Glasses) and which has no ApiEquipSlot value.
+/// </summary>
 public enum ManagedSlot : byte
 {
     Head   = 3,
@@ -20,6 +23,15 @@ public enum ManagedSlot : byte
     Wrists = 11,
     RFinger = 12,
     LFinger = 14,
+
+    /// <summary> Not an ApiEquipSlot: Glamourer's bonus item slot "Glasses". Never pass it to SetItem. </summary>
+    Facewear = 200,
+
+    /// <summary>
+    /// Not gear: a "Body (Mod)" slot that only runs Penumbra stages on your bare body mod. A template can hold any number of them,
+    /// told apart by <see cref="SlotConfig.Instance"/>. Never passed to Glamourer.
+    /// </summary>
+    BodyMod = 201,
 }
 
 public static class ManagedSlotExtensions
@@ -35,22 +47,72 @@ public static class ManagedSlotExtensions
     [
         ManagedSlot.Head, ManagedSlot.Hands, ManagedSlot.Feet, ManagedSlot.Body, ManagedSlot.Legs,
         ManagedSlot.Wrists, ManagedSlot.Neck, ManagedSlot.Ears, ManagedSlot.RFinger, ManagedSlot.LFinger,
+        ManagedSlot.Facewear,
     ];
+
+    /// <summary> A real gear slot (the 10 gear slots and Facewear): not Body (Mod), not an unknown value. </summary>
+    public static bool IsGear(this ManagedSlot slot)
+        => slot != ManagedSlot.BodyMod && Enum.IsDefined(slot);
 
     public static string DisplayName(this ManagedSlot slot)
         => slot switch
         {
+            ManagedSlot.BodyMod => "Body (Mod)",
             ManagedSlot.Wrists  => "Wrists",
             ManagedSlot.Neck    => "Neck",
             ManagedSlot.Ears    => "Ears",
             ManagedSlot.RFinger => "Right Ring",
             ManagedSlot.LFinger => "Left Ring",
+            ManagedSlot.Facewear => "Facewear",
             _                   => slot.ToString(),
         };
 
-    /// <summary> Property name Glamourer uses for this slot inside the "Equipment" object of GetState's JSON (EquipSlot enum member name). </summary>
+    /// <summary>
+    /// Property name Glamourer uses for this slot inside the "Equipment" object of GetState's JSON (EquipSlot enum member name).
+    /// Facewear is "Glasses" inside the "Bonus" object (Glamourer/Designs/DesignBase.cs, SerializeBonusItems).
+    /// </summary>
     public static string JsonKey(this ManagedSlot slot)
-        => slot.ToString();
+        => slot == ManagedSlot.Facewear ? AppearanceKeys.Facewear : slot.ToString();
+
+    /// <summary> Whether Glamourer treats this slot as a bonus item (no dyes, no Smallclothes, set with SetBonusItem). </summary>
+    public static bool IsBonus(this ManagedSlot slot)
+        => slot == ManagedSlot.Facewear;
+}
+
+/// <summary> The stats (and buttons) the server info bar and the quick stats window can show. </summary>
+public static class StatKeys
+{
+    public const string Status   = "status";
+    public const string Template = "template";
+    public const string Piece    = "piece";
+    public const string Stage    = "stage";
+    public const string Damage   = "damage";
+    public const string Redress  = "redress";
+    public const string Panic    = "panic";
+
+    /// <summary> Leftmost first. </summary>
+    public static readonly string[] DefaultDtrOrder = [Damage, Stage, Piece, Template, Status];
+
+    public static readonly string[] DefaultQuickOrder = [Status, Template, Piece, Stage, Damage, Redress, Panic];
+
+    public static string Label(string key)
+        => key switch
+        {
+            Status   => "Active status",
+            Template => "Template in use",
+            Piece    => "Damage per piece",
+            Stage    => "Strip stage",
+            Damage   => "Damage towards the next piece (only while combat damage strips you)",
+            Redress  => "Redress button (only during a session)",
+            Panic    => "PANIC Dress! / Resume button",
+            _        => key,
+        };
+}
+
+public static class AppearanceKeys
+{
+    /// <summary> The key Stripher's snapshots use for the Facewear slot: Glamourer's BonusItemFlag name. </summary>
+    public const string Facewear = "Glasses";
 }
 
 public enum StripMode
@@ -70,6 +132,9 @@ public enum StageType
 
     /// <summary> Change an option group of one Penumbra mod. </summary>
     ModOption,
+
+    /// <summary> Turn Glamourer's "Visor Toggled" on or off (Head only). </summary>
+    Visor,
 }
 
 public enum ThresholdMode
@@ -121,13 +186,17 @@ public class StageLink
     public const int StripStep = -1;
 
     public ManagedSlot Slot { get; set; }
+
+    /// <summary> Which Body (Mod) slot, when <see cref="Slot"/> is BodyMod (see <see cref="SlotConfig.Instance"/>). 0 for gear slots. </summary>
+    public int Instance { get; set; }
+
     public int Step { get; set; }
 
     public StageLink Clone()
-        => new() { Slot = Slot, Step = Step };
+        => new() { Slot = Slot, Instance = Instance, Step = Step };
 
-    public bool Is(ManagedSlot slot, int step)
-        => Slot == slot && Step == step;
+    public bool Is(SlotConfig slot, int step)
+        => slot.Is(this) && Step == step;
 }
 
 [Serializable]
@@ -164,6 +233,9 @@ public class ReplaceStage
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<string> OptionValues { get; set; } = [];
 
+    // Visor: Glamourer's "Visor Toggled" state (MetaFlag.VisorState).
+    public bool VisorOn { get; set; } = true;
+
     /// <summary> If set, this stage waits for that step of another slot and happens in the same strip step. </summary>
     public StageLink? Link { get; set; }
 
@@ -179,6 +251,7 @@ public class ReplaceStage
                 : $"Item {ItemId} (dye {Stain1}/{Stain2}{(AdvancedDyes is { Count: > 0 } ? ", advanced dyes" : string.Empty)})",
             StageType.ModToggle => $"Mods: +[{string.Join(", ", EnableMods)}] -[{string.Join(", ", DisableMods)}]",
             StageType.ModOption => $"{OptionMod}: {OptionGroup} = {string.Join(", ", OptionValues)}",
+            StageType.Visor     => $"Visor {(VisorOn ? "on" : "off")}",
             _                   => "?",
         };
 
@@ -195,6 +268,7 @@ public class ReplaceStage
             OptionMod    = OptionMod,
             OptionGroup  = OptionGroup,
             OptionValues = [.. OptionValues],
+            VisorOn      = VisorOn,
             Link         = Link?.Clone(),
         };
 }
@@ -203,6 +277,23 @@ public class ReplaceStage
 public class SlotConfig
 {
     public ManagedSlot Slot { get; set; }
+
+    /// <summary> Tells Body (Mod) slots apart (1, 2, ...; unique within a template, never reused while the slot exists). 0 for gear slots. </summary>
+    public int Instance { get; set; }
+
+    /// <summary> Body (Mod) only: the body mod (Penumbra mod directory) that new stages of this slot start with. </summary>
+    public string DefaultMod { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsBodyMod
+        => Slot == ManagedSlot.BodyMod;
+
+    /// <summary> Whether a link points at this slot. </summary>
+    public bool Is(StageLink link)
+        => link.Slot == Slot && link.Instance == Instance;
+
+    public StageLink LinkTo(int step)
+        => new() { Slot = Slot, Instance = Instance, Step = step };
     public bool Locked { get; set; }
     public StripMode Mode { get; set; } = StripMode.Strip;
 
@@ -225,6 +316,8 @@ public class SlotConfig
         => new()
         {
             Slot       = Slot,
+            Instance   = Instance,
+            DefaultMod = DefaultMod,
             Locked     = Locked,
             Mode       = Mode,
             Stages     = Stages.Select(st => st.Clone()).ToList(),
@@ -264,8 +357,180 @@ public class EmoteThreshold
     public int Count { get; set; } = DefaultCount;
     public bool Enabled { get; set; } = true;
 
+    /// <summary> Reaching Count puts the last piece that came off back on, instead of taking one off. </summary>
+    public bool Redress { get; set; }
+
     public EmoteThreshold Clone()
-        => new() { EmoteId = EmoteId, Count = Count, Enabled = Enabled };
+        => new() { EmoteId = EmoteId, Count = Count, Enabled = Enabled, Redress = Redress };
+}
+
+/// <summary> What a title's countdown counts: emote turns, HP of damage or healing, or gil in a pot. </summary>
+public enum TitleUnit
+{
+    Turns,
+    Hp,
+    Gil,
+}
+
+/// <summary> The temporary Honorific titles: the Titles tab's, or a template's own (0.3.0; before, each emote table had its own). </summary>
+[Serializable]
+public class TitleSet
+{
+    /// <summary> Shown when something takes you closer to the next piece coming off, or takes one off. </summary>
+    public StripTitleStyle StripTitle { get; set; } = new();
+
+    /// <summary> Shown when something takes you closer to the next piece going back on, or puts one back. </summary>
+    public RedressTitleStyle RedressTitle { get; set; } = new();
+
+    public TitleSet Clone()
+        => new() { StripTitle = StripTitle.Clone(), RedressTitle = RedressTitle.Clone() };
+
+    public void Normalize()
+    {
+        StripTitle   ??= new StripTitleStyle();
+        RedressTitle ??= new RedressTitleStyle();
+        StripTitle.Normalize();
+        RedressTitle.Normalize();
+    }
+}
+
+/// <summary>
+/// The Titles tab's Permanent Titles (0.3.0): a title that stays while nothing temporary is showing, with one of your lifetime gil records.
+/// Only one can show at a time.
+/// </summary>
+[Serializable]
+public class PermanentTitleSettings
+{
+    /// <summary> The longest a record can become in a title: shortened numbers are at most 6 characters ("999.9B", "12.3T"). </summary>
+    public const int LongestShortNumber = 6;
+
+    /// <summary> A custom text can be this long ({#} included), so the title always fits Honorific's 32 with any record, shortened if need be. </summary>
+    public const int MaxTextLength = TitleStyle.MaxTitleLength - LongestShortNumber + 3; // "{#}" is 3 characters
+
+    public static string DefaultText(Stripher.Core.RecordKind kind)
+        => kind switch
+        {
+            Stripher.Core.RecordKind.EarnedStripping  => $"Gil Earned Stripping: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
+            Stripher.Core.RecordKind.EarnedRedressing => $"Gil Earned Redressing: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
+            Stripher.Core.RecordKind.PaidStripping    => $"Gil Spent to Strip: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
+            _                                         => $"Gil Spent to Redress: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
+        };
+
+    public TitlePosition Position { get; set; } = TitlePosition.Above;
+    public System.Numerics.Vector3? Color { get; set; } = TitleStyle.DefaultTitleColor;
+    public System.Numerics.Vector3? Glow { get; set; } = TitleStyle.DefaultTitleGlow;
+
+    /// <summary> The record shown, or null for none. </summary>
+    public Stripher.Core.RecordKind? Showing { get; set; }
+
+    // How the first 0.3.0 test builds saved which one was ticked. Read once, never written.
+    [JsonProperty("ShowStripping")]
+    public bool LegacyShowStripping { set { if (value) Showing = Stripher.Core.RecordKind.EarnedStripping; } }
+
+    [JsonProperty("ShowRedressing")]
+    public bool LegacyShowRedressing { set { if (value) Showing ??= Stripher.Core.RecordKind.EarnedRedressing; } }
+
+    // Each record's own custom text. Stripping and Redressing are the "earned" ones (their names from the first test builds).
+    public bool UseCustomStripping { get; set; }
+    public string? CustomStripping { get; set; } = DefaultText(Stripher.Core.RecordKind.EarnedStripping);
+    public bool UseCustomRedressing { get; set; }
+    public string? CustomRedressing { get; set; } = DefaultText(Stripher.Core.RecordKind.EarnedRedressing);
+    public bool UseCustomPaidStripping { get; set; }
+    public string? CustomPaidStripping { get; set; } = DefaultText(Stripher.Core.RecordKind.PaidStripping);
+    public bool UseCustomPaidRedressing { get; set; }
+    public string? CustomPaidRedressing { get; set; } = DefaultText(Stripher.Core.RecordKind.PaidRedressing);
+
+    public (bool On, string? Text) Custom(Stripher.Core.RecordKind kind)
+        => kind switch
+        {
+            Stripher.Core.RecordKind.EarnedStripping  => (UseCustomStripping, CustomStripping),
+            Stripher.Core.RecordKind.EarnedRedressing => (UseCustomRedressing, CustomRedressing),
+            Stripher.Core.RecordKind.PaidStripping    => (UseCustomPaidStripping, CustomPaidStripping),
+            _                                         => (UseCustomPaidRedressing, CustomPaidRedressing),
+        };
+
+    public void SetCustom(Stripher.Core.RecordKind kind, bool? on = null, string? text = null)
+    {
+        switch (kind)
+        {
+            case Stripher.Core.RecordKind.EarnedStripping:
+                UseCustomStripping = on ?? UseCustomStripping;
+                CustomStripping    = text ?? CustomStripping;
+                break;
+            case Stripher.Core.RecordKind.EarnedRedressing:
+                UseCustomRedressing = on ?? UseCustomRedressing;
+                CustomRedressing    = text ?? CustomRedressing;
+                break;
+            case Stripher.Core.RecordKind.PaidStripping:
+                UseCustomPaidStripping = on ?? UseCustomPaidStripping;
+                CustomPaidStripping    = text ?? CustomPaidStripping;
+                break;
+            default:
+                UseCustomPaidRedressing = on ?? UseCustomPaidRedressing;
+                CustomPaidRedressing    = text ?? CustomPaidRedressing;
+                break;
+        }
+    }
+
+    /// <summary> The title for the record shown: commas while they fit, then without them, then short (1.2M). Null when none is ticked. </summary>
+    public string? Text(Stripher.Core.GilRecord records)
+        => Showing is { } kind ? Text(kind, records[kind]) : null;
+
+    public string Text(Stripher.Core.RecordKind kind, long value)
+    {
+        var (on, custom) = Custom(kind);
+        var template = on && custom?.Trim().Length > 0 ? custom : DefaultText(kind);
+        var inv      = System.Globalization.CultureInfo.InvariantCulture;
+        string? text = null;
+        foreach (var n in new[] { value.ToString("N0", inv), value.ToString(inv), Short(value) })
+        {
+            text = template.Replace(TitleStyle.CountPlaceholder, n);
+            if (text.Length <= TitleStyle.MaxTitleLength)
+                return text;
+        }
+
+        // Only a text longer than MaxTextLength (not possible from the settings window) gets here.
+        return text![..TitleStyle.MaxTitleLength];
+    }
+
+    /// <summary> 950, 12.3K, 4.5M, 1.2B, 3.4T: at most 6 characters for any record up to 999.9T. </summary>
+    public static string Short(long v)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string Unit(double x, string unit)
+        {
+            // 999.96 would round to "1000"; stay at 999.9 so it never takes 7 characters.
+            var shown = Math.Floor(x * 10) / 10;
+            return shown.ToString("0.#", inv) + unit;
+        }
+
+        return v switch
+        {
+            >= 1_000_000_000_000_000 => "999.9T",
+            >= 1_000_000_000_000     => Unit(v / 1e12, "T"),
+            >= 1_000_000_000         => Unit(v / 1e9, "B"),
+            >= 1_000_000             => Unit(v / 1e6, "M"),
+            >= 1_000                 => Unit(v / 1e3, "K"),
+            _                        => v.ToString(inv),
+        };
+    }
+
+    public void Normalize()
+    {
+        // An earlier test build's default texts said "Paid": they become the new "Spent" defaults.
+        if (CustomPaidStripping == $"Gil Paid to Strip: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}")
+            CustomPaidStripping = DefaultText(Stripher.Core.RecordKind.PaidStripping);
+        if (CustomPaidRedressing == $"Gil Paid to Redress: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}")
+            CustomPaidRedressing = DefaultText(Stripher.Core.RecordKind.PaidRedressing);
+        foreach (var kind in Enum.GetValues<Stripher.Core.RecordKind>())
+        {
+            var text = Custom(kind).Text ?? DefaultText(kind);
+            SetCustom(kind, text: text.Length > MaxTextLength ? text[..MaxTextLength] : text);
+        }
+
+        if (Showing is { } s && !Enum.IsDefined(s))
+            Showing = null;
+    }
 }
 
 public enum TitlePosition
@@ -274,67 +539,327 @@ public enum TitlePosition
     Below,
 }
 
-/// <summary> An emote threshold table with its options: the Thresholds tab's, or a template's own. </summary>
+/// <summary>
+/// How one temporary Honorific title looks and what it says: the "Strips in X Turns" title of strip emote rows, or the "Redresses in X
+/// Turns" title of redress emote rows (see <see cref="StripTitleStyle"/> and <see cref="RedressTitleStyle"/>).
+/// </summary>
 [Serializable]
-public class EmoteThresholdSet
+public abstract class TitleStyle
 {
     /// <summary> Honorific refuses titles longer than this. </summary>
     public const int MaxTitleLength = 32;
 
-    /// <summary> Stands for the number of turns left in a custom countdown title. </summary>
+    /// <summary> Stands for what's still needed in a custom countdown title: turns, HP or gil, as a number with commas. </summary>
     public const string CountPlaceholder = "{#}";
 
-    /// <summary> A custom countdown title can be this long, so it still fits once {#} becomes the biggest possible number. </summary>
-    public static readonly int MaxCountTitleLength =
-        MaxTitleLength - EmoteThreshold.MaxCount.ToString().Length + CountPlaceholder.Length;
+    /// <summary> The longest number {#} can become, for each kind of countdown. </summary>
+    public static string LongestCount(TitleUnit unit)
+        => unit switch
+        {
+            TitleUnit.Hp  => "99,999",
+            TitleUnit.Gil => "999,999,999",
+            _             => "100,000",
+        };
 
-    public const string DefaultCountTitle    = "Strip in {#} Turns";
-    public const string DefaultStrippedTitle = "Stripped!";
-    public const int    DefaultTitleSeconds  = 5;
-    public const int    MaxTitleSeconds      = 3600;
+    /// <summary> A custom countdown title can be this long, so it still fits once {#} becomes the longest number. </summary>
+    public static int MaxCountTitleLength(TitleUnit unit)
+        => MaxTitleLength - LongestCount(unit).Length + CountPlaceholder.Length;
+
+    public const int DefaultTitleSeconds = 5;
+    public const int MaxTitleSeconds     = 3600;
 
     /// <summary> #EC3576 and #7F193D. </summary>
     public static readonly System.Numerics.Vector3 DefaultTitleColor = new(0xEC / 255f, 0x35 / 255f, 0x76 / 255f);
 
     public static readonly System.Numerics.Vector3 DefaultTitleGlow = new(0x7F / 255f, 0x19 / 255f, 0x3D / 255f);
 
+    /// <summary> "Strips" or "Redresses": the word the default countdown starts with ("Strips in 3 Turns"). </summary>
+    [JsonIgnore]
+    public abstract string Verb { get; }
+
+    /// <summary> The default title when the step happens, such as "Stripped!". </summary>
+    [JsonIgnore]
+    public abstract string DefaultDoneTitle { get; }
+
+    /// <summary> The game's gil sign (U+E049), as the market board shows after prices. </summary>
+    public const string GilSign = "\uE049";
+
+    /// <summary> The default damage (strip) or healing (redress) countdown. </summary>
+    [JsonIgnore]
+    protected abstract string DefaultHpTitle { get; }
+
+    /// <summary> The default gil pot countdown. </summary>
+    [JsonIgnore]
+    protected abstract string DefaultGilTitle { get; }
+
+    /// <summary> What the HP countdown counts: "Damage" for the strip title, "Healing" for the redress title. </summary>
+    [JsonIgnore]
+    public abstract string HpSource { get; }
+
+    /// <summary> The default countdown text for emotes ("Strips in {#} Turns"), damage or healing ("... {#} HP") and gil ("... {#} Gil"). </summary>
+    public string DefaultCountTitle(TitleUnit unit = TitleUnit.Turns)
+        => unit switch
+        {
+            TitleUnit.Hp  => DefaultHpTitle,
+            TitleUnit.Gil => DefaultGilTitle,
+            _             => $"{Verb} in {CountPlaceholder} Turns",
+        };
+
+    /// <summary> The default countdown text before 0.2.1 ("Strip in {#} Turns"). </summary>
+    [JsonIgnore]
+    protected virtual string? OldDefaultCountTitle
+        => null;
+
+    protected TitleStyle()
+    {
+        CustomCountTitle = DefaultCountTitle();
+        CustomHpTitle    = DefaultCountTitle(TitleUnit.Hp);
+        CustomGilTitle   = DefaultCountTitle(TitleUnit.Gil);
+        CustomDoneTitle  = DefaultDoneTitle;
+    }
+
+    public bool Show { get; set; }
+    public TitlePosition Position { get; set; } = TitlePosition.Above;
+
+    /// <summary> Null: no color, so the title uses the game's own (No Colors button). </summary>
+    public System.Numerics.Vector3? Color { get; set; } = DefaultTitleColor;
+
+    public System.Numerics.Vector3? Glow { get; set; } = DefaultTitleGlow;
+
+    /// <summary> Off: the title shows for <see cref="DefaultTitleSeconds"/>. On: for <see cref="Seconds"/>. </summary>
+    public bool CustomDuration { get; set; }
+    public int Seconds { get; set; } = DefaultTitleSeconds;
+
+    /// <summary> Which kinds of progress show the title (0.3.0): emotes, damage (strip) or healing (redress), and gil. </summary>
+    public bool ShowForEmotes { get; set; } = true;
+    public bool ShowForHp { get; set; } = true;
+    public bool ShowForGil { get; set; } = true;
+
+    /// <summary> The custom countdown for emotes (the only one before 0.3.0, so it keeps its saved name). </summary>
+    public bool UseCustomCountTitle { get; set; }
+    public string? CustomCountTitle { get; set; }
+
+    /// <summary> The custom countdown for damage (strip title) or healing (redress title). </summary>
+    public bool UseCustomHpTitle { get; set; }
+    public string? CustomHpTitle { get; set; }
+
+    /// <summary> The custom countdown for gil pots. </summary>
+    public bool UseCustomGilTitle { get; set; }
+    public string? CustomGilTitle { get; set; }
+
+    public bool ShowsFor(TitleUnit unit)
+        => Show && unit switch
+        {
+            TitleUnit.Hp  => ShowForHp,
+            TitleUnit.Gil => ShowForGil,
+            _             => ShowForEmotes,
+        };
+    public bool UseCustomDoneTitle { get; set; }
+    public string? CustomDoneTitle { get; set; }
+
+    /// <summary> How long the title stays after the last counted emote. </summary>
+    [JsonIgnore]
+    public int SecondsInUse
+        => CustomDuration ? Seconds : DefaultTitleSeconds;
+
+    /// <summary> The custom countdown text and whether it's ticked, for one kind of progress. </summary>
+    public (bool On, string? Text) CustomCount(TitleUnit unit)
+        => unit switch
+        {
+            TitleUnit.Hp  => (UseCustomHpTitle, CustomHpTitle),
+            TitleUnit.Gil => (UseCustomGilTitle, CustomGilTitle),
+            _             => (UseCustomCountTitle, CustomCountTitle),
+        };
+
+    /// <summary> The countdown title for this much left (in turns, HP or gil); 0 or less means the step just happened. </summary>
+    public string Text(long left, TitleUnit unit = TitleUnit.Turns)
+    {
+        string text;
+        var    n = left.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+        if (left <= 0)
+            text = UseCustomDoneTitle && CustomDoneTitle?.Trim().Length > 0 ? CustomDoneTitle : DefaultDoneTitle;
+        else if (unit == TitleUnit.Turns && left == 1 && !(CustomCount(unit) is (true, { } c1) && c1.Trim().Length > 0))
+            text = $"{Verb} in 1 Turn";
+        else
+        {
+            var template = CustomCount(unit) is (true, { } custom) && custom.Trim().Length > 0 ? custom : DefaultCountTitle(unit);
+            text = template.Replace(CountPlaceholder, n);
+            // Too long for Honorific with commas: try without them before cutting the end off.
+            if (text.Length > MaxTitleLength)
+                text = template.Replace(CountPlaceholder, left.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        return text.Length > MaxTitleLength ? text[..MaxTitleLength] : text;
+    }
+
+    protected void CopyTo(TitleStyle t)
+    {
+        t.Show                = Show;
+        t.Position            = Position;
+        t.Color               = Color;
+        t.Glow                = Glow;
+        t.CustomDuration      = CustomDuration;
+        t.Seconds             = Seconds;
+        t.ShowForEmotes       = ShowForEmotes;
+        t.ShowForHp           = ShowForHp;
+        t.ShowForGil          = ShowForGil;
+        t.UseCustomCountTitle = UseCustomCountTitle;
+        t.CustomCountTitle    = CustomCountTitle;
+        t.UseCustomHpTitle    = UseCustomHpTitle;
+        t.CustomHpTitle       = CustomHpTitle;
+        t.UseCustomGilTitle   = UseCustomGilTitle;
+        t.CustomGilTitle      = CustomGilTitle;
+        t.UseCustomDoneTitle  = UseCustomDoneTitle;
+        t.CustomDoneTitle     = CustomDoneTitle;
+    }
+
+    public void Normalize()
+    {
+        Seconds          =   Math.Clamp(Seconds, 1, MaxTitleSeconds);
+        CustomCountTitle ??= DefaultCountTitle();
+        CustomHpTitle    ??= DefaultCountTitle(TitleUnit.Hp);
+        CustomGilTitle   ??= DefaultCountTitle(TitleUnit.Gil);
+        CustomDoneTitle  ??= DefaultDoneTitle;
+        // Earlier 0.3.0 test builds saved their default HP and gil texts in the text boxes: they become the new defaults.
+        if (CustomHpTitle == $"{Verb} in {CountPlaceholder} HP")
+            CustomHpTitle = DefaultCountTitle(TitleUnit.Hp);
+        if (CustomGilTitle == $"{Verb} in {CountPlaceholder} Gil")
+            CustomGilTitle = DefaultCountTitle(TitleUnit.Gil);
+        // 0.2.0 saved its default countdown text, "Strip in {#} Turns", in the text box: it becomes the new default.
+        if (CustomCountTitle == OldDefaultCountTitle)
+            CustomCountTitle = DefaultCountTitle();
+        if (CustomCountTitle.Length > MaxCountTitleLength(TitleUnit.Turns))
+            CustomCountTitle = CustomCountTitle[..MaxCountTitleLength(TitleUnit.Turns)];
+        if (CustomHpTitle.Length > MaxCountTitleLength(TitleUnit.Hp))
+            CustomHpTitle = CustomHpTitle[..MaxCountTitleLength(TitleUnit.Hp)];
+        if (CustomGilTitle.Length > MaxCountTitleLength(TitleUnit.Gil))
+            CustomGilTitle = CustomGilTitle[..MaxCountTitleLength(TitleUnit.Gil)];
+        if (CustomDoneTitle.Length > MaxTitleLength)
+            CustomDoneTitle = CustomDoneTitle[..MaxTitleLength];
+    }
+}
+
+/// <summary> "Strips in X Turns", then "Stripped!". </summary>
+[Serializable]
+public sealed class StripTitleStyle : TitleStyle
+{
+    [JsonIgnore]
+    public override string Verb
+        => "Strips";
+
+    [JsonIgnore]
+    public override string DefaultDoneTitle
+        => "Stripped!";
+
+    [JsonIgnore]
+    public override string HpSource
+        => "Damage";
+
+    [JsonIgnore]
+    protected override string DefaultHpTitle
+        => $"Strips after {CountPlaceholder} HP Lost";
+
+    [JsonIgnore]
+    protected override string DefaultGilTitle
+        => $"Pay {CountPlaceholder}{GilSign} to Strip";
+
+    [JsonIgnore]
+    protected override string OldDefaultCountTitle
+        => "Strip in {#} Turns";
+
+    public StripTitleStyle Clone()
+    {
+        var t = new StripTitleStyle();
+        CopyTo(t);
+        return t;
+    }
+}
+
+/// <summary> "Redresses in X Turns", then "Redressed!" (0.2.1). </summary>
+[Serializable]
+public sealed class RedressTitleStyle : TitleStyle
+{
+    [JsonIgnore]
+    public override string Verb
+        => "Redresses";
+
+    [JsonIgnore]
+    public override string DefaultDoneTitle
+        => "Redressed!";
+
+    [JsonIgnore]
+    public override string HpSource
+        => "Healing";
+
+    [JsonIgnore]
+    protected override string DefaultHpTitle
+        => $"Redresses after {CountPlaceholder} HP Gained";
+
+    [JsonIgnore]
+    protected override string DefaultGilTitle
+        => $"Pays You {CountPlaceholder}{GilSign} to Redress";
+
+    public RedressTitleStyle Clone()
+    {
+        var t = new RedressTitleStyle();
+        CopyTo(t);
+        return t;
+    }
+}
+
+/// <summary> An emote threshold table with its options: the Thresholds tab's, or a template's own. </summary>
+[Serializable]
+public class EmoteThresholdSet
+{
     /// <summary> Only offer emotes meant to be done to another player in the emote dropdowns. </summary>
     public bool PlayerToPlayerOnly { get; set; } = true;
 
-    /// <summary> Show "Strip in X Turns" as your Honorific title for a moment after a counted emote. </summary>
-    public bool ShowTitle { get; set; }
+    /// <summary>
+    /// The titles this table had before 0.3.0, when titles belonged to emote tables. Read once, then moved to the Titles tab (the
+    /// Thresholds tab's table) or to the template (a template's own table) by <see cref="Configuration.Normalize"/>. Never written.
+    /// </summary>
+    [JsonIgnore]
+    public TitleSet? LegacyTitles { get; set; }
 
-    public TitlePosition TitlePosition { get; set; } = TitlePosition.Above;
-    /// <summary> Null: no color, so the title uses the game's own (No Colors button). </summary>
-    public System.Numerics.Vector3? TitleColor { get; set; } = DefaultTitleColor;
+    private TitleSet Legacy
+        => LegacyTitles ??= new TitleSet();
 
-    public System.Numerics.Vector3? TitleGlow { get; set; } = DefaultTitleGlow;
+    [JsonProperty("StripTitle")]
+    public StripTitleStyle LegacyStripTitle { set => Legacy.StripTitle = value; }
 
-    /// <summary> Off: the title shows for <see cref="DefaultTitleSeconds"/>. On: for <see cref="TitleSeconds"/>. </summary>
-    public bool CustomTitleDuration { get; set; }
-    public int TitleSeconds { get; set; } = DefaultTitleSeconds;
+    [JsonProperty("RedressTitle")]
+    public RedressTitleStyle LegacyRedressTitle { set => Legacy.RedressTitle = value; }
 
-    public bool UseCustomCountTitle { get; set; }
-    public string CustomCountTitle { get; set; } = DefaultCountTitle;
-    public bool UseCustomStrippedTitle { get; set; }
-    public string CustomStrippedTitle { get; set; } = DefaultStrippedTitle;
+    // The strip title's settings as 0.2.0 saved them, flat on the table.
+    [JsonProperty("ShowTitle")]
+    public bool LegacyShowTitle { set => Legacy.StripTitle.Show = value; }
 
-    /// <summary> How long the title stays after the last counted emote. </summary>
-    public int TitleSecondsInUse
-        => CustomTitleDuration ? TitleSeconds : DefaultTitleSeconds;
+    [JsonProperty("TitlePosition")]
+    public TitlePosition LegacyTitlePosition { set => Legacy.StripTitle.Position = value; }
 
-    /// <summary> The title for this many turns left; 0 means a strip just happened. </summary>
-    public string TitleText(int left)
-    {
-        string text;
-        if (left <= 0)
-            text = UseCustomStrippedTitle && CustomStrippedTitle.Trim().Length > 0 ? CustomStrippedTitle : DefaultStrippedTitle;
-        else if (UseCustomCountTitle && CustomCountTitle.Trim().Length > 0)
-            text = CustomCountTitle.Replace(CountPlaceholder, left.ToString());
-        else
-            text = left == 1 ? "Strip in 1 Turn" : $"Strip in {left} Turns";
-        return text.Length > MaxTitleLength ? text[..MaxTitleLength] : text;
-    }
+    [JsonProperty("TitleColor")]
+    public System.Numerics.Vector3? LegacyTitleColor { set => Legacy.StripTitle.Color = value; }
+
+    [JsonProperty("TitleGlow")]
+    public System.Numerics.Vector3? LegacyTitleGlow { set => Legacy.StripTitle.Glow = value; }
+
+    [JsonProperty("CustomTitleDuration")]
+    public bool LegacyCustomTitleDuration { set => Legacy.StripTitle.CustomDuration = value; }
+
+    [JsonProperty("TitleSeconds")]
+    public int LegacyTitleSeconds { set => Legacy.StripTitle.Seconds = value; }
+
+    [JsonProperty("UseCustomCountTitle")]
+    public bool LegacyUseCustomCountTitle { set => Legacy.StripTitle.UseCustomCountTitle = value; }
+
+    [JsonProperty("CustomCountTitle")]
+    public string? LegacyCustomCountTitle { set => Legacy.StripTitle.CustomCountTitle = value; }
+
+    [JsonProperty("UseCustomStrippedTitle")]
+    public bool LegacyUseCustomStrippedTitle { set => Legacy.StripTitle.UseCustomDoneTitle = value; }
+
+    [JsonProperty("CustomStrippedTitle")]
+    public string? LegacyCustomStrippedTitle { set => Legacy.StripTitle.CustomDoneTitle = value; }
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<EmoteThreshold> Entries { get; set; } = [];
@@ -342,18 +867,8 @@ public class EmoteThresholdSet
     public EmoteThresholdSet Clone()
         => new()
         {
-            PlayerToPlayerOnly     = PlayerToPlayerOnly,
-            ShowTitle              = ShowTitle,
-            TitlePosition          = TitlePosition,
-            TitleColor             = TitleColor,
-            TitleGlow              = TitleGlow,
-            CustomTitleDuration    = CustomTitleDuration,
-            TitleSeconds           = TitleSeconds,
-            UseCustomCountTitle    = UseCustomCountTitle,
-            CustomCountTitle       = CustomCountTitle,
-            UseCustomStrippedTitle = UseCustomStrippedTitle,
-            CustomStrippedTitle    = CustomStrippedTitle,
-            Entries                = Entries.Select(e => e.Clone()).ToList(),
+            PlayerToPlayerOnly = PlayerToPlayerOnly,
+            Entries            = Entries.Select(e => e.Clone()).ToList(),
         };
 
     /// <summary> Copy another table's rows in: emotes this table already has take the other row's count and on/off, new ones go at the end. </summary>
@@ -365,6 +880,7 @@ public class EmoteThresholdSet
             {
                 mine.Count   = e.Count;
                 mine.Enabled = e.Enabled;
+                mine.Redress = e.Redress;
             }
             else
             {
@@ -375,14 +891,7 @@ public class EmoteThresholdSet
 
     public void Normalize()
     {
-        Entries ??= [];
-        TitleSeconds        = Math.Clamp(TitleSeconds, 1, MaxTitleSeconds);
-        CustomCountTitle    ??= DefaultCountTitle;
-        CustomStrippedTitle ??= DefaultStrippedTitle;
-        if (CustomCountTitle.Length > MaxCountTitleLength)
-            CustomCountTitle = CustomCountTitle[..MaxCountTitleLength];
-        if (CustomStrippedTitle.Length > MaxTitleLength)
-            CustomStrippedTitle = CustomStrippedTitle[..MaxTitleLength];
+        Entries      ??= [];
         var ids    = new HashSet<Guid>();
         var emotes = new HashSet<uint>();
         // An emote may only be in the table once; rows without an emote yet are kept.
@@ -398,6 +907,237 @@ public class EmoteThresholdSet
             e.Count = Math.Clamp(e.Count, EmoteThreshold.MinCount, EmoteThreshold.MaxCount);
         }
     }
+}
+
+/// <summary> Whether a gil entry is about gil you received in a trade or gil you paid. </summary>
+/// <summary> The unit of the "Redress after being out of combat for" time. </summary>
+public enum TimeUnit
+{
+    Seconds,
+    Minutes,
+    Hours,
+    Days,
+}
+
+public enum GilDirection
+{
+    Receive,
+    Pay,
+}
+
+/// <summary> Which trade amounts a gil entry matches. </summary>
+public enum GilComparison
+{
+    AnyAmount,
+    AtMost,
+    Exactly,
+    AtLeast,
+}
+
+/// <summary> What a matching gil entry does. </summary>
+public enum GilAction
+{
+    Strip,
+    Redress,
+    AddToStripPots,
+    AddToRedressPots,
+}
+
+/// <summary> One row of a gil threshold table, read as: when I (receive / pay) (amount), (strip / redress / add to pots) (pieces). </summary>
+[Serializable]
+public class GilThreshold
+{
+    /// <summary> The game lets one trade carry at most 1,000,000 gil. </summary>
+    public const int MaxAmount     = 1_000_000;
+    public const int AmountStep    = 1_000;
+    public const int DefaultAmount = 10_000;
+    public const int MaxPieces     = 999;
+
+    /// <summary> Identifies the row, so it keeps its place in the UI across reordering. </summary>
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    public bool Enabled { get; set; } = true;
+    public GilDirection Direction { get; set; } = GilDirection.Receive;
+    public GilComparison Comparison { get; set; } = GilComparison.AnyAmount;
+    public int Amount { get; set; } = DefaultAmount;
+    public GilAction Action { get; set; } = GilAction.Strip;
+
+    /// <summary> Strip or redress every piece, instead of <see cref="Pieces"/>. </summary>
+    public bool Everything { get; set; }
+
+    public int Pieces { get; set; } = 1;
+
+    public bool AddsToPots
+        => Action is GilAction.AddToStripPots or GilAction.AddToRedressPots;
+
+    /// <summary> The trade amounts (in gil, more than 0) this row matches, as an inclusive range. </summary>
+    public (long Low, long High) Range
+        => Comparison switch
+        {
+            GilComparison.AtMost  => (1, Amount),
+            GilComparison.Exactly => (Amount, Amount),
+            GilComparison.AtLeast => (Math.Max(1, Amount), MaxAmount),
+            _                     => (1, MaxAmount),
+        };
+
+    public bool Matches(GilDirection direction, long amount)
+        => Enabled && Direction == direction && amount > 0 && Comparison switch
+        {
+            GilComparison.AtMost  => amount <= Amount,
+            GilComparison.Exactly => amount == Amount,
+            GilComparison.AtLeast => amount >= Amount,
+            _                     => true,
+        };
+
+    public GilThreshold Clone()
+        => new()
+        {
+            Enabled    = Enabled,
+            Direction  = Direction,
+            Comparison = Comparison,
+            Amount     = Amount,
+            Action     = Action,
+            Everything = Everything,
+            Pieces     = Pieces,
+        };
+}
+
+/// <summary> One cumulative gil pot: once <see cref="Filled"/> reaches <see cref="Amount"/>, it strips or redresses and starts over. </summary>
+[Serializable]
+public class GilPot
+{
+    public const long MaxAmount = 999_999_999;
+
+    public bool Enabled { get; set; }
+    public long Amount { get; set; }
+
+    /// <summary> Gil in the pot so far. Saved, so it survives restarts. </summary>
+    public long Filled { get; set; }
+
+    public GilPot Clone(bool withFill)
+        => new() { Enabled = Enabled, Amount = Amount, Filled = withFill ? Filled : 0 };
+
+    public void Normalize(long defaultAmount)
+    {
+        if (Amount <= 0)
+            Amount = defaultAmount;
+        Amount = Math.Clamp(Amount, 1, MaxAmount);
+        Filled = Math.Clamp(Filled, 0, Amount - 1);
+    }
+}
+
+/// <summary> A gil threshold table with its pots: the Thresholds tab's, or a template's own. </summary>
+[Serializable]
+public class GilThresholdSet
+{
+    public const long DefaultSinglePot = 100_000;
+    public const long DefaultFullPot   = 1_000_000;
+
+    public GilPot StripSingle { get; set; } = new() { Amount = DefaultSinglePot };
+    public GilPot StripFull { get; set; } = new() { Amount = DefaultFullPot };
+    public GilPot RedressSingle { get; set; } = new() { Amount = DefaultSinglePot };
+    public GilPot RedressFull { get; set; } = new() { Amount = DefaultFullPot };
+
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<GilThreshold> Entries { get; set; } = [];
+
+    public IEnumerable<GilPot> Pots
+        => [StripSingle, StripFull, RedressSingle, RedressFull];
+
+    /// <summary> A copy with the same rows and pot settings. The pots start empty. </summary>
+    public GilThresholdSet Clone()
+        => new()
+        {
+            StripSingle   = StripSingle.Clone(false),
+            StripFull     = StripFull.Clone(false),
+            RedressSingle = RedressSingle.Clone(false),
+            RedressFull   = RedressFull.Clone(false),
+            Entries       = Entries.Select(e => e.Clone()).ToList(),
+        };
+
+    /// <summary> Copy another table in: its pot settings replace these (the gil already in these pots stays), its rows go at the end. </summary>
+    public void ImportFrom(GilThresholdSet other)
+    {
+        foreach (var (mine, theirs) in Pots.Zip(other.Pots))
+        {
+            mine.Enabled = theirs.Enabled;
+            mine.Amount  = theirs.Amount;
+            mine.Filled  = Math.Min(mine.Filled, Math.Max(0, mine.Amount - 1));
+        }
+
+        Entries.AddRange(other.Entries.Select(e => e.Clone()));
+    }
+
+    public void EmptyPots()
+    {
+        foreach (var p in Pots)
+            p.Filled = 0;
+    }
+
+    public void Normalize()
+    {
+        Entries       ??= [];
+        StripSingle   ??= new GilPot();
+        StripFull     ??= new GilPot();
+        RedressSingle ??= new GilPot();
+        RedressFull   ??= new GilPot();
+        StripSingle.Normalize(DefaultSinglePot);
+        StripFull.Normalize(DefaultFullPot);
+        RedressSingle.Normalize(DefaultSinglePot);
+        RedressFull.Normalize(DefaultFullPot);
+        var ids = new HashSet<Guid>();
+        Entries = Entries.Where(e => e != null).ToList();
+        foreach (var e in Entries)
+        {
+            if (e.Id == Guid.Empty || !ids.Add(e.Id))
+            {
+                e.Id = Guid.NewGuid();
+                ids.Add(e.Id);
+            }
+
+            if (!Enum.IsDefined(e.Direction))
+                e.Direction = GilDirection.Receive;
+            if (!Enum.IsDefined(e.Comparison))
+                e.Comparison = GilComparison.AnyAmount;
+            if (!Enum.IsDefined(e.Action))
+                e.Action = GilAction.Strip;
+            e.Amount = Math.Clamp(e.Amount, 0, GilThreshold.MaxAmount);
+            e.Pieces = Math.Clamp(e.Pieces, 0, GilThreshold.MaxPieces);
+        }
+    }
+
+    /// <summary>
+    /// Another enabled row of this table that works against this one somewhere: the same direction, overlapping amounts, and the
+    /// opposite effect (strip against redress, or strip pots against redress pots). Gives the other row's number (from 1) and the
+    /// amounts where both apply, or null.
+    /// </summary>
+    public IEnumerable<(int Other, long Low, long High, bool Cancels)> Conflicts(GilThreshold row)
+    {
+        if (!row.Enabled)
+            yield break;
+
+        var (lo, hi) = row.Range;
+        for (var i = 0; i < Entries.Count; ++i)
+        {
+            var o = Entries[i];
+            if (o == row || !o.Enabled || o.Direction != row.Direction || !Opposes(row.Action, o.Action))
+                continue;
+
+            var (olo, ohi) = o.Range;
+            var low  = Math.Max(lo, olo);
+            var high = Math.Min(hi, ohi);
+            if (low > high)
+                continue;
+
+            // The same amounts and the same size: the two always cancel out, so the trade does nothing.
+            var cancels = (lo, hi) == (olo, ohi) && !row.AddsToPots && row.Everything == o.Everything && (row.Everything || row.Pieces == o.Pieces);
+            yield return (i + 1, low, high, cancels);
+        }
+    }
+
+    private static bool Opposes(GilAction a, GilAction b)
+        => (a, b) is (GilAction.Strip, GilAction.Redress) or (GilAction.Redress, GilAction.Strip)
+            or (GilAction.AddToStripPots, GilAction.AddToRedressPots) or (GilAction.AddToRedressPots, GilAction.AddToStripPots);
 }
 
 /// <summary> Damage threshold settings, either the Thresholds tab's or a template's own. </summary>
@@ -441,7 +1181,7 @@ public class StripTemplate
     public bool UseContentMultiplier { get; set; } = true;
 
     /// <summary> Multiply this template's threshold by the role's multiplier (Roles tab). </summary>
-    public bool UseRoleMultiplier { get; set; } = true;
+    public bool UseRoleMultiplier { get; set; } = true; // the job multiplier since 0.3.0; the saved name stays
 
     public bool UseDefaultStripTarget { get; set; } = true;
     public StripTarget StripTarget { get; set; } = StripTarget.Nothing;
@@ -450,6 +1190,16 @@ public class StripTemplate
     public bool UseDefaultEmoteThresholds { get; set; } = true;
 
     public EmoteThresholdSet EmoteThresholds { get; set; } = new();
+
+    /// <summary> Use the Thresholds tab's gil table and pots. Off: this template's own replace them. </summary>
+    public bool UseDefaultGilThresholds { get; set; } = true;
+
+    public GilThresholdSet GilThresholds { get; set; } = new();
+
+    /// <summary> Use the Titles tab's titles. Off: this template's own replace them. </summary>
+    public bool UseDefaultTitles { get; set; } = true;
+
+    public TitleSet Titles { get; set; } = new();
 
     /// <summary> Put this template's own damage threshold values back to their defaults. "Use default" is left as it is. </summary>
     public void ResetDamageThreshold()
@@ -486,10 +1236,49 @@ public class StripTemplate
             StripTarget           = StripTarget,
             UseDefaultEmoteThresholds = UseDefaultEmoteThresholds,
             EmoteThresholds           = EmoteThresholds.Clone(),
+            UseDefaultGilThresholds   = UseDefaultGilThresholds,
+            GilThresholds             = GilThresholds.Clone(),
+            UseDefaultTitles          = UseDefaultTitles,
+            Titles                    = Titles.Clone(),
         };
 
+    /// <summary> The config of a gear slot (there is exactly one of each). </summary>
     public SlotConfig Get(ManagedSlot slot)
         => Slots.First(s => s.Slot == slot);
+
+    /// <summary> The slot a link points at, if it is still in this template. </summary>
+    public SlotConfig? Find(StageLink? link)
+        => link == null ? null : Slots.FirstOrDefault(s => s.Is(link));
+
+    /// <summary> Add a new Body (Mod) slot at the end of the unlocked slots. Body (Mod) slots only have Replace stages. </summary>
+    public SlotConfig AddBodyMod()
+    {
+        var instance = Slots.Where(s => s.IsBodyMod).Select(s => s.Instance).DefaultIfEmpty(0).Max() + 1;
+        var slot     = new SlotConfig { Slot = ManagedSlot.BodyMod, Instance = instance, Mode = StripMode.Replace };
+        Slots.Insert(Slots.Count(s => !s.Locked), slot);
+        return slot;
+    }
+
+    /// <summary> Remove a Body (Mod) slot, and every link that points at it. </summary>
+    public void RemoveBodyMod(SlotConfig slot)
+    {
+        if (!slot.IsBodyMod || !Slots.Remove(slot))
+            return;
+
+        foreach (var (_, link, clear) in AllLinks())
+            if (slot.Is(link))
+                clear();
+    }
+
+    /// <summary> The label shown for a slot. Body (Mod) slots get a number when the template has more than one, so links can tell them apart. </summary>
+    public string SlotName(SlotConfig slot)
+    {
+        if (!slot.IsBodyMod)
+            return slot.Slot.DisplayName();
+
+        var bodyMods = Slots.Where(s => s.IsBodyMod).ToList();
+        return bodyMods.Count > 1 ? $"{slot.Slot.DisplayName()} #{bodyMods.IndexOf(slot) + 1}" : slot.Slot.DisplayName();
+    }
 
     /// <summary> Unlocked slots first (in strip order), locked slots after them. Stable, so each group keeps its order. </summary>
     public void SortLockedLast()
@@ -497,14 +1286,14 @@ public class StripTemplate
 
     /// <summary> Whether a link can be used right now: the partner slot is unlocked and has that step. </summary>
     public bool LinkActive(StageLink? link)
-        => link != null && Slots.FirstOrDefault(s => s.Slot == link.Slot) is { Locked: false } partner && partner.HasStep(link.Step);
+        => Find(link) is { Locked: false } partner && partner.HasStep(link!.Step);
 
     /// <summary> A stage of a slot was deleted: links to it are removed, links to later stages move up by one. </summary>
-    public void OnStageRemoved(ManagedSlot slot, int stage)
+    public void OnStageRemoved(SlotConfig slot, int stage)
     {
         foreach (var link in AllLinks())
         {
-            if (link.Holder.Slot != slot && link.Link.Slot == slot && link.Link.Step >= stage)
+            if (link.Holder != slot && slot.Is(link.Link) && link.Link.Step >= stage)
             {
                 if (link.Link.Step == stage)
                     link.Clear();
@@ -532,16 +1321,16 @@ public class StripTemplate
         => step == StageLink.StripStep ? slot.StripLink : step >= 0 && step < slot.Stages.Count ? slot.Stages[step].Link : null;
 
     /// <summary> Whether linking (slot, step) to target would make a loop (target already waits, directly or not, on (slot, step)). </summary>
-    public bool WouldLoop(ManagedSlot slot, int step, StageLink target)
+    public bool WouldLoop(SlotConfig slot, int step, StageLink target)
     {
-        var seen    = new HashSet<(ManagedSlot, int)>();
+        var seen    = new HashSet<(ManagedSlot, int, int)>();
         var current = target;
-        while (current != null && seen.Add((current.Slot, current.Step)))
+        while (current != null && seen.Add((current.Slot, current.Instance, current.Step)))
         {
             if (current.Is(slot, step))
                 return true;
 
-            current = Slots.FirstOrDefault(s => s.Slot == current.Slot) is { } holder ? LinkOf(holder, current.Step) : null;
+            current = Find(current) is { } holder ? LinkOf(holder, current.Step) : null;
         }
 
         return current != null;
@@ -550,8 +1339,34 @@ public class StripTemplate
     /// <summary> Make sure every managed slot appears exactly once (config files from older versions or hand edits). </summary>
     public void Normalize()
     {
+        // Gear slots: exactly once each, instance 0. Body (Mod) slots: any number, each with its own instance number, and only
+        // what Body (Mod) can do (Replace with Penumbra stages, never locked, no strip).
         var seen = new HashSet<ManagedSlot>();
-        Slots = Slots.Where(s => Enum.IsDefined(s.Slot) && seen.Add(s.Slot)).ToList();
+        var ids  = new HashSet<int>();
+        Slots = Slots.Where(s => s != null && (s.IsBodyMod || (s.Slot.IsGear() && seen.Add(s.Slot)))).ToList();
+        foreach (var slot in Slots)
+        {
+            if (!slot.IsBodyMod)
+            {
+                slot.Instance = 0;
+                continue;
+            }
+
+            if (slot.Instance <= 0 || !ids.Add(slot.Instance))
+            {
+                slot.Instance = Math.Max(1, ids.DefaultIfEmpty(0).Max() + 1);
+                ids.Add(slot.Instance);
+            }
+
+            slot.DefaultMod ??= string.Empty;
+            slot.Locked     =   false;
+            slot.Mode       =   StripMode.Replace;
+            slot.FinalStrip =   false;
+            slot.StripLink  =   null;
+            foreach (var stage in slot.Stages.Where(st => st.Type is not (StageType.ModToggle or StageType.ModOption)))
+                stage.Type = StageType.ModToggle;
+        }
+
         foreach (var slot in ManagedSlotExtensions.DefaultOrder.Where(s => !seen.Contains(s)))
             Slots.Add(new SlotConfig { Slot = slot });
         AutomationLinks = AutomationLinks.Where(l => l.Set.Length > 0 && l.Design.Length > 0)
@@ -560,12 +1375,32 @@ public class StripTemplate
 
         // Drop links that point at their own slot or are broken. Loops are refused by the editor, and the controller never gets stuck on one.
         foreach (var (holder, link, clear) in AllLinks())
-            if (link.Slot == holder.Slot || !Enum.IsDefined(link.Slot) || link.Step < StageLink.StripStep)
+        {
+            if (link.Slot != ManagedSlot.BodyMod)
+                link.Instance = 0;
+
+            if (holder.Is(link) || Find(link) == null || link.Step < StageLink.StripStep)
                 clear();
+        }
+
         if (string.IsNullOrWhiteSpace(Name))
             Name = "Unnamed template";
         EmoteThresholds ??= new EmoteThresholdSet();
         EmoteThresholds.Normalize();
+        GilThresholds ??= new GilThresholdSet();
+        GilThresholds.Normalize();
+
+        // Before 0.3.0 a template's titles came with its own emote table: they move to the template, and it uses them only if it used
+        // its own emote table.
+        if (EmoteThresholds.LegacyTitles is { } legacy)
+        {
+            Titles           = legacy;
+            UseDefaultTitles = UseDefaultEmoteThresholds;
+            EmoteThresholds.LegacyTitles = null;
+        }
+
+        Titles ??= new TitleSet();
+        Titles.Normalize();
     }
 }
 
@@ -573,6 +1408,9 @@ public class StripTemplate
 public class Configuration : IPluginConfiguration
 {
     public int Version { get; set; } = 3;
+
+    /// <summary> The last version whose "What's New" window was closed (see Windows/ChangelogWindow.cs). </summary>
+    public string LastSeenChangelog { get; set; } = string.Empty;
 
     // General
     public bool Enabled { get; set; } = true;
@@ -589,7 +1427,20 @@ public class Configuration : IPluginConfiguration
 
     // Redress modes (combinable). Manual is always available.
     public bool RedressAfterOutOfCombat { get; set; }
+    /// <summary> The out of combat time, counted in <see cref="RedressOutOfCombatUnit"/> (the name is kept for old configs). </summary>
     public int RedressOutOfCombatSeconds { get; set; } = 30;
+    public TimeUnit RedressOutOfCombatUnit { get; set; } = TimeUnit.Seconds;
+
+    [JsonIgnore]
+    public double RedressOutOfCombatDelay
+        => RedressOutOfCombatSeconds * RedressOutOfCombatUnit switch
+        {
+            TimeUnit.Minutes => 60.0,
+            TimeUnit.Hours   => 3600.0,
+            TimeUnit.Days    => 86400.0,
+            _                => 1.0,
+        };
+
     public bool RedressOnDeath { get; set; }
 
     /// <summary> Redress when you come back to life somewhere else: return to the starting point, PvP respawn. </summary>
@@ -597,6 +1448,32 @@ public class Configuration : IPluginConfiguration
 
     /// <summary> Redress when someone raises you where you fell. </summary>
     public bool RedressOnRevive { get; set; }
+
+    /// <summary> Healing in combat takes damage back off and, past the piece in progress, puts pieces back on one at a time. </summary>
+    public bool RedressOnHeal { get; set; }
+
+    /// <summary> With <see cref="RedressOnHeal"/>: healing only takes damage off the piece in progress and never puts a piece back. </summary>
+    public bool HealOnlySlowsStripping { get; set; }
+
+    /// <summary> With <see cref="RedressOnHeal"/>: once fully stripped in a session, healing does nothing until you redress. </summary>
+    public bool HealNoRedressAfterFullStrip { get; set; }
+
+    /// <summary> Multiply the healing that counts by <see cref="HealMultiplier"/> (0.3.0). </summary>
+    public bool UseHealMultiplier { get; set; }
+
+    public float HealMultiplier { get; set; } = 1f;
+
+    public float HealMultiplierInUse
+        => Math.Clamp(HealMultiplier, MinMultiplier, MaxMultiplier);
+
+    /// <summary> Stripping options: dying takes every piece off that's left (0.3.0). </summary>
+    public bool StripOnDeath { get; set; }
+
+    /// <summary> With <see cref="RedressOnHeal"/>: healing out of combat counts too (natural regen included). </summary>
+    public bool HealOutOfCombat { get; set; }
+
+    /// <summary> With <see cref="RedressOnHeal"/>: only healing from others counts, not your own heals or natural HP regeneration. </summary>
+    public bool HealExcludeSelf { get; set; }
 
     // Strip templates
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
@@ -645,11 +1522,101 @@ public class Configuration : IPluginConfiguration
 
     public bool ChatFeedback { get; set; } = true;
 
+    // Interface: the quick stats window and the server info bar entries (0.2.1).
+    public bool ShowQuickWindow { get; set; }
+    /// <summary> Position can be locked with Dalamud's own "Pin window" (title bar menu). </summary>
+    public bool LockQuickWindowSize { get; set; }
+    public bool QuickWindowFrame { get; set; } = true;
+    /// <summary> Master switch for the server info bar entry. Off by default; the stats under it keep their own ticks. </summary>
+    public bool DtrEnabled { get; set; }
+
+    public bool DtrStatus { get; set; } = true;
+    public bool DtrTemplate { get; set; } = true;
+    public bool DtrDamagePerPiece { get; set; } = true;
+    public bool DtrStage { get; set; } = true;
+    public bool DtrDamage { get; set; } = true;
+
+    // Server info bar icons: "b:" + a BitmapFontIcon name or "c:" + a SeIconChar name (Windows/DtrIcons.cs).
+    public string DtrIconArmed { get; set; } = DefaultDtrIcons.Armed;
+    public string DtrIconStripping { get; set; } = DefaultDtrIcons.Stripping;
+    public string DtrIconOff { get; set; } = DefaultDtrIcons.Off;
+    public string DtrIconTemplate { get; set; } = DefaultDtrIcons.Template;
+    public string DtrIconPiece { get; set; } = DefaultDtrIcons.Piece;
+    public string DtrIconStage { get; set; } = DefaultDtrIcons.Stage;
+    public string DtrIconDamage { get; set; } = DefaultDtrIcons.Damage;
+
+    /// <summary> Order of the stats in the server info bar: first is leftmost. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> DtrOrder { get; set; } = [.. StatKeys.DefaultDtrOrder];
+
+    /// <summary> Order of the parts of the quick stats window, buttons included: first is top left. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> QuickOrder { get; set; } = [.. StatKeys.DefaultQuickOrder];
+
+    /// <summary> Parts of the quick stats window that are turned off (all are on by default). </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> QuickOff { get; set; } = [];
+
+    public bool QuickShows(string key)
+        => !QuickOff.Contains(key);
+
+    public bool DtrShows(string key)
+        => key switch
+        {
+            StatKeys.Status   => DtrStatus,
+            StatKeys.Template => DtrTemplate,
+            StatKeys.Piece    => DtrDamagePerPiece,
+            StatKeys.Stage    => DtrStage,
+            StatKeys.Damage   => DtrDamage,
+            _                 => false,
+        };
+
+    public void SetDtrShows(string key, bool on)
+    {
+        switch (key)
+        {
+            case StatKeys.Status:   DtrStatus         = on; break;
+            case StatKeys.Template: DtrTemplate       = on; break;
+            case StatKeys.Piece:    DtrDamagePerPiece = on; break;
+            case StatKeys.Stage:    DtrStage          = on; break;
+            case StatKeys.Damage:   DtrDamage         = on; break;
+        }
+    }
+
+    /// <summary> Every key exactly once, in the saved order; unknown keys dropped, missing ones added where the default has them. </summary>
+    private static List<string> NormalizeOrder(List<string>? order, string[] all)
+    {
+        var ret = (order ?? []).Where(all.Contains).Distinct().ToList();
+        foreach (var k in all.Where(k => !ret.Contains(k)))
+            ret.Insert(Math.Min(ret.Count, Array.IndexOf(all, k)), k);
+        return ret;
+    }
+
+    public static class DefaultDtrIcons
+    {
+        public const string Armed     = "b:BlueStar";
+        public const string Stripping = "b:RedStar";
+        public const string Off       = "b:Warning";
+        public const string Template  = "b:ElementWater";
+        public const string Piece     = "b:DamagePhysical";
+        public const string Stage     = "c:Clock";
+        public const string Damage    = "b:SwordUnsheathed";
+    }
+
     /// <summary> Go into panic mode as soon as a player synced through Lightless, PlayerSync or Snowcloak appears near you. </summary>
     public bool PanicOnSyncedPlayer { get; set; }
 
     /// <summary> The Thresholds tab's emote table, used by templates that don't have their own. </summary>
     public EmoteThresholdSet EmoteThresholds { get; set; } = new();
+
+    /// <summary> The Thresholds tab's gil table and pots, used by templates that don't have their own. </summary>
+    public GilThresholdSet GilThresholds { get; set; } = new();
+
+    /// <summary> The Titles tab's titles, used by templates that don't have their own. </summary>
+    public TitleSet Titles { get; set; } = new();
+
+    /// <summary> The Titles tab's Permanent Titles. Not per template. </summary>
+    public PermanentTitleSettings PermanentTitles { get; set; } = new();
 
     /// <summary> Glamourer's "Smallclothes (NPC)" item exists for these slots only (Glamourer/Gui/Equipment/ItemCombo.cs, Slot.IsEquipment()). </summary>
     public static bool HasSmallclothes(ManagedSlot slot)
@@ -664,7 +1631,7 @@ public class Configuration : IPluginConfiguration
 
     // ---------------------------------------------------------------- Reset to Default, one part at a time. Templates are never touched.
 
-    /// <summary> The Thresholds tab's Global Damage Threshold section. The emote table is left as it is. </summary>
+    /// <summary> The Thresholds tab's Default Damage Threshold section. The emote and gil tables are left as they are. </summary>
     public void ResetDamageThreshold()
     {
         var d = new Configuration();
@@ -680,7 +1647,34 @@ public class Configuration : IPluginConfiguration
     public void ResetSettings()
     {
         ResetGeneral();
+        ResetInterface();
         ResetAdvanced();
+    }
+
+    /// <summary> Settings tab, Interface section. </summary>
+    public void ResetInterface()
+    {
+        var d = new Configuration();
+        ChatFeedback          = d.ChatFeedback;
+        ShowQuickWindow       = d.ShowQuickWindow;
+        LockQuickWindowSize   = d.LockQuickWindowSize;
+        QuickWindowFrame = d.QuickWindowFrame;
+        DtrEnabled            = d.DtrEnabled;
+        DtrOrder              = d.DtrOrder;
+        QuickOrder            = d.QuickOrder;
+        QuickOff              = d.QuickOff;
+        DtrStatus             = d.DtrStatus;
+        DtrTemplate           = d.DtrTemplate;
+        DtrDamagePerPiece     = d.DtrDamagePerPiece;
+        DtrStage              = d.DtrStage;
+        DtrDamage             = d.DtrDamage;
+        DtrIconArmed          = d.DtrIconArmed;
+        DtrIconStripping      = d.DtrIconStripping;
+        DtrIconOff            = d.DtrIconOff;
+        DtrIconTemplate       = d.DtrIconTemplate;
+        DtrIconPiece          = d.DtrIconPiece;
+        DtrIconStage          = d.DtrIconStage;
+        DtrIconDamage         = d.DtrIconDamage;
     }
 
     /// <summary> Settings tab, General section, except the Enabled switch and panic state, which are states rather than settings. </summary>
@@ -689,10 +1683,18 @@ public class Configuration : IPluginConfiguration
         var d = new Configuration();
         RedressAfterOutOfCombat   = d.RedressAfterOutOfCombat;
         RedressOutOfCombatSeconds = d.RedressOutOfCombatSeconds;
+        RedressOutOfCombatUnit    = d.RedressOutOfCombatUnit;
         RedressOnDeath            = d.RedressOnDeath;
         RedressOnRespawn          = d.RedressOnRespawn;
         RedressOnRevive           = d.RedressOnRevive;
-        ChatFeedback              = d.ChatFeedback;
+        RedressOnHeal             = d.RedressOnHeal;
+        HealOnlySlowsStripping    = d.HealOnlySlowsStripping;
+        HealNoRedressAfterFullStrip = d.HealNoRedressAfterFullStrip;
+        UseHealMultiplier         = d.UseHealMultiplier;
+        HealMultiplier            = d.HealMultiplier;
+        StripOnDeath              = d.StripOnDeath;
+        HealOutOfCombat           = d.HealOutOfCombat;
+        HealExcludeSelf           = d.HealExcludeSelf;
     }
 
     public void ResetContentTypes()
@@ -702,11 +1704,13 @@ public class Configuration : IPluginConfiguration
         ContentMultipliers = d.ContentMultipliers;
     }
 
-    public void ResetRoles()
+    public void ResetJobs()
     {
         var d = new Configuration();
         EnabledRoles    = d.EnabledRoles;
         RoleMultipliers = d.RoleMultipliers;
+        EnabledJobs     = d.EnabledJobs;
+        JobMultipliers  = d.JobMultipliers;
     }
 
     public void ResetAdvanced()
@@ -737,6 +1741,14 @@ public class Configuration : IPluginConfiguration
     public EmoteThresholdSet EmoteThresholdsFor(StripTemplate t)
         => t.UseDefaultEmoteThresholds ? EmoteThresholds : t.EmoteThresholds;
 
+    /// <summary> The titles a template uses: the Titles tab's, or its own. </summary>
+    public TitleSet TitlesFor(StripTemplate t)
+        => t.UseDefaultTitles ? Titles : t.Titles;
+
+    /// <summary> The gil table a template uses: the Thresholds tab's, or its own. </summary>
+    public GilThresholdSet GilThresholdsFor(StripTemplate t)
+        => t.UseDefaultGilThresholds ? GilThresholds : t.GilThresholds;
+
     public bool IsContentEnabled(ContentCategory c)
         => !EnabledContent.TryGetValue(c, out var v) || v;
 
@@ -747,25 +1759,44 @@ public class Configuration : IPluginConfiguration
     public Dictionary<ContentCategory, float> ContentMultipliers { get; set; } =
         Enum.GetValues<ContentCategory>().ToDictionary(c => c, _ => 1f);
 
+    /// <summary>
+    /// The Role Types tab's ticks and multipliers from before 0.3.0. A job that hasn't been changed on the Job Types tab yet takes its
+    /// role's values from here, so old settings carry over. Job Types' Reset to Default puts these back to ticked and x1 too.
+    /// </summary>
     public Dictionary<RoleType, bool> EnabledRoles { get; set; } =
         Enum.GetValues<RoleType>().ToDictionary(r => r, _ => true);
 
     public Dictionary<RoleType, float> RoleMultipliers { get; set; } =
         Enum.GetValues<RoleType>().ToDictionary(r => r, _ => 1f);
 
+    /// <summary> Job Types tab (0.3.0): ticks and multipliers by ClassJob row of the job. Missing jobs use their role's old values. </summary>
+    public Dictionary<uint, bool> EnabledJobs { get; set; } = new();
+
+    public Dictionary<uint, float> JobMultipliers { get; set; } = new();
+
     public float ContentMultiplier(ContentCategory c)
         => ContentMultipliers.TryGetValue(c, out var v) ? Math.Clamp(v, MinMultiplier, MaxMultiplier) : 1f;
 
     /// <summary> Jobs without a combat role (crafters, gatherers) are always enabled with x1. </summary>
-    public bool IsRoleEnabled(RoleType? r)
-        => r is not { } role || !EnabledRoles.TryGetValue(role, out var v) || v;
+    public bool IsJobEnabled(uint? job, RoleType? role)
+    {
+        if (job is { } j && EnabledJobs.TryGetValue(j, out var on))
+            return on;
 
-    public float RoleMultiplier(RoleType? r)
-        => r is { } role && RoleMultipliers.TryGetValue(role, out var v) ? Math.Clamp(v, MinMultiplier, MaxMultiplier) : 1f;
+        return role is not { } r || !EnabledRoles.TryGetValue(r, out var v) || v;
+    }
 
-    /// <summary> The multiplier a template's threshold gets here, with this role. </summary>
-    public float MultiplierFor(StripTemplate t, ContentCategory c, RoleType? r)
-        => (t.UseContentMultiplier ? ContentMultiplier(c) : 1f) * (t.UseRoleMultiplier ? RoleMultiplier(r) : 1f);
+    public float JobMultiplier(uint? job, RoleType? role)
+    {
+        if (job is { } j && JobMultipliers.TryGetValue(j, out var m))
+            return Math.Clamp(m, MinMultiplier, MaxMultiplier);
+
+        return role is { } r && RoleMultipliers.TryGetValue(r, out var v) ? Math.Clamp(v, MinMultiplier, MaxMultiplier) : 1f;
+    }
+
+    /// <summary> The multiplier a template's threshold gets here, with this job. </summary>
+    public float MultiplierFor(StripTemplate t, ContentCategory c, uint? job, RoleType? role)
+        => (t.UseContentMultiplier ? ContentMultiplier(c) : 1f) * (t.UseRoleMultiplier ? JobMultiplier(job, role) : 1f);
 
     /// <summary> ClassJob sheet Role column to a role: 1 tank, 2 melee and 3 ranged DPS, 4 healer, anything else none. </summary>
     public static RoleType? RoleFromSheet(byte role)
@@ -780,6 +1811,13 @@ public class Configuration : IPluginConfiguration
     /// <summary> Upgrade older settings and repair hand edits: at least one template, every slot exactly once, a valid active template. </summary>
     public void Normalize()
     {
+        DtrOrder   = NormalizeOrder(DtrOrder, StatKeys.DefaultDtrOrder);
+        QuickOrder = NormalizeOrder(QuickOrder, StatKeys.DefaultQuickOrder);
+        QuickOff   = (QuickOff ?? []).Where(StatKeys.DefaultQuickOrder.Contains).Distinct().ToList();
+        // An earlier 0.2.1 test build defaulted the template icon to the dyed glamour symbol: move it to the new default.
+        if (DtrIconTemplate == "c:GlamouredDyed")
+            DtrIconTemplate = DefaultDtrIcons.Template;
+
         Version = 3;
         if (Templates.Count == 0)
         {
@@ -825,8 +1863,25 @@ public class Configuration : IPluginConfiguration
             RoleMultipliers.TryAdd(r, 1f);
         }
 
+        EnabledJobs    ??= new Dictionary<uint, bool>();
+        JobMultipliers ??= new Dictionary<uint, float>();
+
         EmoteThresholds ??= new EmoteThresholdSet();
         EmoteThresholds.Normalize();
+        GilThresholds ??= new GilThresholdSet();
+        GilThresholds.Normalize();
+
+        // Before 0.3.0 the titles came with the Thresholds tab's emote table: they move to the Titles tab.
+        if (EmoteThresholds.LegacyTitles is { } legacy)
+        {
+            Titles = legacy;
+            EmoteThresholds.LegacyTitles = null;
+        }
+
+        Titles ??= new TitleSet();
+        Titles.Normalize();
+        PermanentTitles ??= new PermanentTitleSettings();
+        PermanentTitles.Normalize();
     }
 
     public void Save()
