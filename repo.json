@@ -3,8 +3,8 @@
     "Author": "Foxxy (goosemasseuse)",
     "Name": "Stripher",
     "InternalName": "Stripher",
-    "AssemblyVersion": "0.2.0.0",
-    "Description": "Stripher empties or replaces your Glamourer gear slots one at a time as you take cumulative damage in combat, or as other players do chosen emotes on you. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for \"damaged clothing\" mod stages), and so is Honorific (for a \"Strip in X Turns\" title).",
+    "AssemblyVersion": "0.3.0.0",
+    "Description": "Stripher empties or replaces your Glamourer gear slots one at a time, stripping you when you get paid, emoted on or as you take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra (for \"damaged clothing\" mod stages) and Honorific (for strip and redress progress titles) are optional.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/goosemasseuse/stripher",
     "Tags": [
@@ -17,12 +17,12 @@
     "LoadSync": false,
     "CanUnloadAsync": false,
     "LoadPriority": 0,
-    "Punchline": "Auto strip as you \"take damage\" to your Glamourer outfit in combat.",
+    "Punchline": "Auto strip when you get paid, emoted on or take damage in combat.",
     "AcceptsFeedback": true,
-    "DownloadLinkInstall": "https://github.com/goosemasseuse/stripher/releases/download/v0.2.0/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/goosemasseuse/stripher/releases/download/v0.2.0/latest.zip",
-    "DownloadLinkTesting": "https://github.com/goosemasseuse/stripher/releases/download/v0.2.0/latest.zip",
+    "DownloadLinkInstall": "https://github.com/goosemasseuse/stripher/releases/download/v0.3.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/goosemasseuse/stripher/releases/download/v0.3.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/goosemasseuse/stripher/releases/download/v0.3.0/latest.zip",
     "IconUrl": "https://raw.githubusercontent.com/goosemasseuse/stripher/main/images/icon.png",
-    "LastUpdate": 1797017938
+    "LastUpdate": 1797127313
   }
 ]
