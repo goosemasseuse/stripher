@@ -3,8 +3,8 @@
     "Author": "Foxxy (goosemasseuse)",
     "Name": "Stripher",
     "InternalName": "Stripher",
-    "AssemblyVersion": "0.1.14.4",
-    "Description": "Stripher empties or replaces your Glamourer gear slots one at a time as you take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for \"damaged clothing\" mod stages).",
+    "AssemblyVersion": "0.2.0.0",
+    "Description": "Stripher empties or replaces your Glamourer gear slots one at a time as you take cumulative damage in combat, or as other players do chosen emotes on you. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra is optional (for \"damaged clothing\" mod stages), and so is Honorific (for a \"Strip in X Turns\" title).",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/goosemasseuse/stripher",
     "Tags": [
@@ -19,10 +19,10 @@
     "LoadPriority": 0,
     "Punchline": "Auto strip as you \"take damage\" to your Glamourer outfit in combat.",
     "AcceptsFeedback": true,
-    "DownloadLinkInstall": "https://github.com/goosemasseuse/stripher/releases/download/v0.1.14.4/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/goosemasseuse/stripher/releases/download/v0.1.14.4/latest.zip",
-    "DownloadLinkTesting": "https://github.com/goosemasseuse/stripher/releases/download/v0.1.14.4/latest.zip",
+    "DownloadLinkInstall": "https://github.com/goosemasseuse/stripher/releases/download/v0.2.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/goosemasseuse/stripher/releases/download/v0.2.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/goosemasseuse/stripher/releases/download/v0.2.0/latest.zip",
     "IconUrl": "https://raw.githubusercontent.com/goosemasseuse/stripher/main/images/icon.png",
-    "LastUpdate": 1796938745
+    "LastUpdate": 1797017938
   }
 ]
