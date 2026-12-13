@@ -19,7 +19,7 @@ public sealed class ChangelogWindow : Window
     [
         ("New",
         [
-            "Strip for Money: Gil thresholds now let you trade gil with other players. Trades can strip or redress you, with cummulative Strip and Redress pots that save up leftover gil or build up small payments to culminate in strip actions (Thresholds tab).",
+            "Strip for Money: Gil thresholds now let you trade gil with other players. Trades can strip or redress you, with cumulative Strip and Redress pots that save up leftover gil or build up small payments to culminate in strip actions (Thresholds tab).",
             "Healing Options: getting healed can now redress you or slow down your stripping, with various other customizable toggles available.",
             "Redress on Emotes: emotes can now be configured to either strip or redress you.",
             "Quick Stats Window: a toggleable, resizeable and customizable pop out window you can keep open and handy for stat visibility and easy to reach Stripher actions (Settings tab > Interface).",
@@ -28,13 +28,13 @@ public sealed class ChangelogWindow : Window
             "Lifetime Stats Tab: the gil you've earned and spent stripping and redressing, tracked for you per character, showable via titles.",
             "Body (Mod): added an optional Body (Mod) item type to strip templates allowing you to change your body mod's Penumbra options as you strip. Allows for multiple entries per template.",
             "New Item Slot and Options: added Facewear slot, and Visor stages for the Head slot.",
-            "New General Strip Option: Fully strip when you die.",            
+            "New General Strip Option: Fully strip when you die.",
         ]),
         ("Changed",
         [
-            "Role Types are now Job Types, with a multipliers for each job.",
+            "Role Types are now Job Types, with a multiplier for each job.",
             "Threshold and multiplier changes now apply immediately on change, even in the middle of a fight.",
-            "Damage based sessions with 0 progress will now end by themselves in certain circumstances. When such session have some damage accruedm they can now carry on into a duty when loading in from overworld areas.",
+            "Damage based sessions with 0 progress will now end by themselves in certain circumstances. When such sessions have some damage accrued, they can now carry on into a duty when loading in from overworld areas.",
             "Glamourer automation links now switch templates faster.",
             "\"Redress after being out of combat\" can now be set in seconds, minutes, hours or days.",
         ]),
