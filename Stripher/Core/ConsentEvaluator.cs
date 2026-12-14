@@ -13,9 +13,9 @@ namespace Stripher.Core;
 /// - For emotes, gil and other players' dice rolls the question is about the player who did it. Whether they're a friend, in your
 ///   party or alliance comes from the game's own flags on their character (StatusFlags), the same ones the nameplates use. Free
 ///   Company means the same company tag and home world as you. A player Stripher couldn't identify only matches "Anyone".
-/// - For damage there is nobody to ask, so the question is about who is around you: a rule matches when anyone around fits its
-///   "who" ("Anyone" always does, even with nobody there). The policy says whether "around" is anyone loaded near you or only
-///   players synced to you through Lightless, PlayerSync or Snowcloak.
+/// - For damage there is nobody to ask, so the question is about who can see you: every player synced to you (Lightless, PlayerSync
+///   or Snowcloak) who is near you must pass the policy, as if they were the one stripping you. Only synced players see Stripher's
+///   changes, so they're the ones who count. With nobody synced nearby, only the policy's where and when matter.
 /// A policy's rules are checked from the top; the first enabled one that matches who, where and when decides. With none, it's a no.
 /// </summary>
 public sealed class ConsentEvaluator(IObjectTable objects, IClientState clientState, IDataManager data, ContentClassifier content)
@@ -33,11 +33,25 @@ public sealed class ConsentEvaluator(IObjectTable objects, IClientState clientSt
     public Verdict Allows(ConsentPolicy policy, IPlayerCharacter? actor)
         => Decide(policy, rule => MatchesPlayer(rule, actor));
 
-    /// <summary> Whether the policy lets damage strip you, judging by who is around you. </summary>
+    /// <summary> Whether the policy lets damage strip you: every synced player near you must be allowed (0.4.0). </summary>
     public Verdict AllowsDamage(ConsentPolicy policy)
     {
-        var around = Audience(policy.Audience);
-        return Decide(policy, rule => (rule.Who & ConsentWho.Anyone) != 0 || around.Any(p => MatchesPlayer(rule, p)));
+        var around = SyncedAround();
+        if (around.Count == 0)
+        {
+            // Nobody can see you: Block rules about particular players have nobody to apply to, and Allow rules are open.
+            var open = Decide(policy, rule => rule.Effect == ConsentEffect.Allow || (rule.Who & ConsentWho.Anyone) != 0);
+            return open with { Why = $"{open.Why}; nobody synced nearby" };
+        }
+
+        foreach (var p in around)
+        {
+            var v = Allows(policy, p);
+            if (!v.Allowed)
+                return v with { Why = $"{p.Name.TextValue}: {v.Why}" };
+        }
+
+        return new Verdict(true, 0, $"all {around.Count} synced player(s) nearby are allowed by \"{policy.Name}\"");
     }
 
     private Verdict Decide(ConsentPolicy policy, Func<ConsentRule, bool> who)
@@ -52,18 +66,14 @@ public sealed class ConsentEvaluator(IObjectTable objects, IClientState clientSt
         return new Verdict(false, 0, $"no rule of \"{policy.Name}\" allows it");
     }
 
-    /// <summary> The players around you that count for damage. </summary>
-    public List<IPlayerCharacter> Audience(ConsentAudience audience)
+    /// <summary> The players synced to you that are near you now: the ones who count for damage. </summary>
+    public List<IPlayerCharacter> SyncedAround()
     {
-        var me = objects.LocalPlayer;
-        var players = objects.PlayerObjects.OfType<IPlayerCharacter>().Where(p => me == null || p.Address != me.Address);
-        if (audience == ConsentAudience.Synced)
-        {
-            var synced = SyncedNearby?.Invoke() ?? [];
-            players = players.Where(p => synced.Contains(p.Address));
-        }
-
-        return players.ToList();
+        var me     = objects.LocalPlayer;
+        var synced = SyncedNearby?.Invoke() ?? [];
+        return objects.PlayerObjects.OfType<IPlayerCharacter>()
+            .Where(p => (me == null || p.Address != me.Address) && synced.Contains(p.Address))
+            .ToList();
     }
 
     public bool MatchesPlayer(ConsentRule rule, IPlayerCharacter? p)

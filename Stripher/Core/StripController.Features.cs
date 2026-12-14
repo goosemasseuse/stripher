@@ -97,7 +97,7 @@ public sealed partial class StripController
         return v.Allowed;
     }
 
-    /// <summary> Whether damage may strip you now (the damage section's policy, judged by who is around). Checked at most once a second. </summary>
+    /// <summary> Whether damage may strip you now (every synced player nearby must pass the damage section's policy). Checked at most once a second. </summary>
     private bool DamageAllowed()
     {
         var section = _config.DamageConsentFor(_session?.Template ?? _config.ActiveTemplate);
@@ -121,10 +121,9 @@ public sealed partial class StripController
         return v.Allowed;
     }
 
-    /// <summary> Whether any policy in use counts only synced players for damage, so the synced player check must run. </summary>
+    /// <summary> Whether damage consent is enforced anywhere, so the synced player check must run. </summary>
     public bool NeedsSyncedPlayers()
-        => _config.ConsentPolicies.Any(p => p.Audience == ConsentAudience.Synced)
-         && (_config.DamageConsent.Enforce || _config.Templates.Any(t => t.DamageConsent.Enforce));
+        => _config.DamageConsent.Enforce || _config.Templates.Any(t => t.DamageConsent.Enforce);
 
     // ---------------------------------------------------------------- events, lifetime stats and the session recap
 

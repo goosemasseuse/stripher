@@ -394,26 +394,24 @@ public sealed partial class ConfigWindow
         }
         else
         {
+            // Label first, like the Strip Templates tab's "Template Name:".
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Policy Name:");
+            ImGui.SameLine();
             var name = p.Name;
             ImGui.SetNextItemWidth(200 * scale);
-            if (ImGui.InputText("Policy Name:", ref name, 64))
+            if (ImGui.InputText("##policyName", ref name, 64))
             {
                 p.Name  = name;
                 changed = true;
             }
         }
 
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("For damage, \"around me\" means");
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(260 * scale);
-        changed |= EnumCombo("##audience", p.Audience, v => p.Audience = v,
-            v => v == ConsentAudience.Synced ? "Players synced to me (sync plugins)" : "Anyone loaded near me");
-        Help("Damage has no \"who\", so for the damage section a rule's who means who is around you:\n"
-          + "\"Allow Friends\" lets damage strip you while at least one friend is around, and a Block rule stops it while anyone it names is.\n"
-          + "\"Anyone\" always matches, even with nobody around.\n\n"
-          + "Players synced to me: only players Lightless, PlayerSync or Snowcloak are syncing with you, so they can actually see you.\n"
-          + "Anyone loaded near me: anyone your game has loaded.");
+        ImGui.TextDisabled("For damage: every player synced to you nearby must be allowed by this policy, as if they were stripping you.");
+        Help("Only players synced to you (Lightless, PlayerSync or Snowcloak) can see Stripher's changes, so they're the ones who count.\n"
+          + "For example \"Allow Friends\" stops damage stripping you when any synced player who is not your friend, e.g. a synced stranger, is in the duty with you even if they are in the same party.\n"
+          + "If instead \"Allow Party\" was the qualifying rule, then if the synced stranger was in your party, damage stripping would still happen.\n"
+          + "With nobody synced nearby, only Where and When matter for damage based stripping.");
 
         ImGui.Spacing();
         changed |= DrawRules(p);
@@ -428,9 +426,8 @@ public sealed partial class ConfigWindow
                     "Puts the Default policy back to a single rule that allows anyone, anywhere, anytime."))
             {
                 var d = ConsentPolicy.NewDefault();
-                p.Rules    = d.Rules;
-                p.Audience = d.Audience;
-                changed    = true;
+                p.Rules = d.Rules;
+                changed = true;
             }
 
             Tooltip("Back to allowing anyone, anywhere, anytime. Asks first.");
@@ -452,7 +449,7 @@ public sealed partial class ConfigWindow
         ImGui.SameLine();
         ImGui.TextColored(damage.Allowed ? Green : Red, damage.Allowed ? "allowed" : "blocked");
         ImGui.SameLine();
-        ImGui.TextDisabled($"({damage.Why}; {eval.Audience(p.Audience).Count} player(s) around)");
+        ImGui.TextDisabled($"({damage.Why})");
         if (Plugin.ObjectTable.LocalPlayer is { } me && Plugin.ObjectTable.FirstOrDefault(o => o.GameObjectId == me.TargetObjectId) is IPlayerCharacter target)
         {
             var v = eval.Allows(p, target);

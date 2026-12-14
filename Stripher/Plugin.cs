@@ -148,13 +148,13 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "Open the settings window.\n"
                         + "/stripher redress → Put your outfit back to how it was when stripping started. Stays armed.\n"
                         + "/stripher panic → Redress immediately and disarm until resumed.\n"
-                        + "/stripher resume → Re-arm after a panic (alias: /stripher unpanic).\n"
-                        + "/stripher stats → Show or hide the quick stats window.\n"
-                        + "/stripher perform → Start or stop Performance Mode with your dances (start / stop to choose).\n"
+                        + "/stripher resume → Re-arm after a panic (alias: /stripher unpanic).\n"                        
+                        + "/stripher perform → Start or stop Performance Mode with your dances.\n"
                         + "/stripher timer → Start or stop Performance Mode on the No emote timer.\n"
                         + "/stripher deathstrip → Start or stop Deathstrip (Gambling Mode).\n"
                         + "/stripher roulette → Start or stop Strip Roulette (Gambling Mode).\n"
-                        + "/stripher gamble → Start or stop Gambling Mode with the last game played (start / stop to choose).",
+                        + "/stripher gamble → Start or stop Gambling Mode with the last game played.\n"
+                        + "/stripher stats → Show or hide the quick stats window.",
         });
 
         PluginInterface.UiBuilder.Draw         += DrawUi;

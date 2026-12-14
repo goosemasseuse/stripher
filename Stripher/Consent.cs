@@ -177,13 +177,6 @@ public class ConsentRule
     }
 }
 
-/// <summary> Who counts as "around you" when a policy decides about damage: anyone loaded near you, or only players synced to you. </summary>
-public enum ConsentAudience
-{
-    Nearby,
-    Synced,
-}
-
 /// <summary> A named consent policy (Consent tab, 0.4.0). </summary>
 [Serializable]
 public class ConsentPolicy : Stripher.Core.IFoldered
@@ -204,9 +197,6 @@ public class ConsentPolicy : Stripher.Core.IFoldered
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<ConsentRule> Rules { get; set; } = [];
 
-    /// <summary> For damage, a rule's "who" means who is around you; this says who counts as around. </summary>
-    public ConsentAudience Audience { get; set; } = ConsentAudience.Nearby;
-
     [JsonIgnore]
     public bool IsDefault
         => Id == DefaultId;
@@ -216,7 +206,7 @@ public class ConsentPolicy : Stripher.Core.IFoldered
         => new() { Id = DefaultId, Name = "Default", Rules = [new ConsentRule()] };
 
     public ConsentPolicy Clone(string name)
-        => new() { Name = name, Rules = Rules.Select(r => r.Clone()).ToList(), Audience = Audience };
+        => new() { Name = name, Rules = Rules.Select(r => r.Clone()).ToList() };
 
     /// <summary>
     /// A copy with the same id for share codes, always without named players: a shared policy must never single anyone out. Rules
@@ -238,8 +228,7 @@ public class ConsentPolicy : Stripher.Core.IFoldered
 
     /// <summary> Whether two policies say the same thing (ids aside), so an import can reuse one that's already there. </summary>
     public bool SameAs(ConsentPolicy other)
-        => Audience == other.Audience
-         && JsonConvert.SerializeObject(Rules.Select(r => r.Clone())) == JsonConvert.SerializeObject(other.Rules.Select(r => r.Clone()));
+        => JsonConvert.SerializeObject(Rules.Select(r => r.Clone())) == JsonConvert.SerializeObject(other.Rules.Select(r => r.Clone()));
 
     public void Normalize()
     {
@@ -259,8 +248,6 @@ public class ConsentPolicy : Stripher.Core.IFoldered
 
         if (string.IsNullOrWhiteSpace(Name))
             Name = IsDefault ? "Default" : "Unnamed policy";
-        if (!Enum.IsDefined(Audience))
-            Audience = ConsentAudience.Nearby;
     }
 }
 

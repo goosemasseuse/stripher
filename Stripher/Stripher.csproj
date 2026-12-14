@@ -5,8 +5,8 @@
     <Version>0.4.0</Version>
     <Author>Foxxy (goosemasseuse)</Author>
     <Name>Stripher</Name>
-    <Punchline>Auto strip when you get paid, emoted on or take damage in combat.</Punchline>
-    <Description>Stripher empties or replaces your Glamourer gear slots one at a time, stripping you when you get paid, emoted on or as you take cumulative damage in combat. Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra (for "damaged clothing" mod stages) and Honorific (for strip and redress progress titles) are optional.</Description>
+    <Punchline>Auto strip when you get paid, emoted on or take damage in combat. Perform stripteases or gamble away your clothes.</Punchline>
+    <Description>Stripher empties or modifies your Glamourer gear slots one at a time, stripping you when you get paid, emoted on or as you take cumulative damage in combat. Performance and Gambling modes allow you to automatically RP strip or gamble away your clothes too! Works on any sex or race. Only affects your Glamourer appearance. Requires Glamourer; Penumbra (for "damaged clothing" mod stages) and Honorific (for strip and redress progress titles) are optional.</Description>
     <RepoUrl>https://github.com/goosemasseuse/stripher</RepoUrl>
     <IconUrl>https://raw.githubusercontent.com/goosemasseuse/stripher/main/images/icon.png</IconUrl>
     <Tags>glamourer;roleplay;appearance</Tags>
