@@ -89,11 +89,13 @@ public static class StatKeys
     public const string Damage   = "damage";
     public const string Redress  = "redress";
     public const string Panic    = "panic";
+    public const string Perform  = "perform";
+    public const string Gamble   = "gamble";
 
     /// <summary> Leftmost first. </summary>
     public static readonly string[] DefaultDtrOrder = [Damage, Stage, Piece, Template, Status];
 
-    public static readonly string[] DefaultQuickOrder = [Status, Template, Piece, Stage, Damage, Redress, Panic];
+    public static readonly string[] DefaultQuickOrder = [Status, Template, Piece, Stage, Damage, Redress, Perform, Gamble, Panic];
 
     public static string Label(string key)
         => key switch
@@ -105,6 +107,8 @@ public static class StatKeys
             Damage   => "Damage towards the next piece (only while combat damage strips you)",
             Redress  => "Redress button (only during a session)",
             Panic    => "PANIC Dress! / Resume button",
+            Perform  => "Perform / Stop button (Performance Mode)",
+            Gamble   => "Gamble / Stop button (Gambling Mode)",
             _        => key,
         };
 }
@@ -360,8 +364,22 @@ public class EmoteThreshold
     /// <summary> Reaching Count puts the last piece that came off back on, instead of taking one off. </summary>
     public bool Redress { get; set; }
 
+    /// <summary> The consent policy that decides whose emotes count for this row (0.4.0), when its section enforces consent. </summary>
+    public Guid PolicyId { get; set; } = ConsentPolicy.DefaultId;
+
+    public const int MaxPieces = 999;
+
+    /// <summary> Strip or redress every piece when the count is reached, instead of <see cref="Pieces"/> (0.4.0). </summary>
+    public bool Everything { get; set; }
+
+    /// <summary> How many pieces come off (or go back on) when the count is reached (0.4.0; always 1 before). </summary>
+    public int Pieces { get; set; } = 1;
+
     public EmoteThreshold Clone()
-        => new() { EmoteId = EmoteId, Count = Count, Enabled = Enabled, Redress = Redress };
+        => new()
+        {
+            EmoteId = EmoteId, Count = Count, Enabled = Enabled, Redress = Redress, PolicyId = PolicyId, Everything = Everything, Pieces = Pieces,
+        };
 }
 
 /// <summary> What a title's countdown counts: emote turns, HP of damage or healing, or gil in a pot. </summary>
@@ -413,8 +431,19 @@ public class PermanentTitleSettings
             Stripher.Core.RecordKind.EarnedStripping  => $"Gil Earned Stripping: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
             Stripher.Core.RecordKind.EarnedRedressing => $"Gil Earned Redressing: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
             Stripher.Core.RecordKind.PaidStripping    => $"Gil Spent to Strip: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
-            _                                         => $"Gil Spent to Redress: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
+            Stripher.Core.RecordKind.PaidRedressing   => $"Gil Spent to Redress: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}",
+            Stripher.Core.RecordKind.PiecesStripped       => $"Pieces Stripped: {TitleStyle.CountPlaceholder}",
+            Stripher.Core.RecordKind.TimesFullyStripped   => $"Fully Stripped {TitleStyle.CountPlaceholder} Times",
+            Stripher.Core.RecordKind.DeathsWhileStripping => $"Died Stripping {TitleStyle.CountPlaceholder} Times",
+            _                                             => $"Emotes Received: {TitleStyle.CountPlaceholder}",
         };
+
+    /// <summary> Custom texts of the records added in 0.4.0 (the gil ones keep their own saved names). </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public Dictionary<Stripher.Core.RecordKind, bool> UseCustomFor { get; set; } = new();
+
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public Dictionary<Stripher.Core.RecordKind, string> CustomFor { get; set; } = new();
 
     public TitlePosition Position { get; set; } = TitlePosition.Above;
     public System.Numerics.Vector3? Color { get; set; } = TitleStyle.DefaultTitleColor;
@@ -446,7 +475,8 @@ public class PermanentTitleSettings
             Stripher.Core.RecordKind.EarnedStripping  => (UseCustomStripping, CustomStripping),
             Stripher.Core.RecordKind.EarnedRedressing => (UseCustomRedressing, CustomRedressing),
             Stripher.Core.RecordKind.PaidStripping    => (UseCustomPaidStripping, CustomPaidStripping),
-            _                                         => (UseCustomPaidRedressing, CustomPaidRedressing),
+            Stripher.Core.RecordKind.PaidRedressing   => (UseCustomPaidRedressing, CustomPaidRedressing),
+            _ => (UseCustomFor.GetValueOrDefault(kind), CustomFor.TryGetValue(kind, out var t) ? t : DefaultText(kind)),
         };
 
     public void SetCustom(Stripher.Core.RecordKind kind, bool? on = null, string? text = null)
@@ -465,9 +495,15 @@ public class PermanentTitleSettings
                 UseCustomPaidStripping = on ?? UseCustomPaidStripping;
                 CustomPaidStripping    = text ?? CustomPaidStripping;
                 break;
-            default:
+            case Stripher.Core.RecordKind.PaidRedressing:
                 UseCustomPaidRedressing = on ?? UseCustomPaidRedressing;
                 CustomPaidRedressing    = text ?? CustomPaidRedressing;
+                break;
+            default:
+                if (on is { } o)
+                    UseCustomFor[kind] = o;
+                if (text != null)
+                    CustomFor[kind] = text;
                 break;
         }
     }
@@ -517,6 +553,8 @@ public class PermanentTitleSettings
 
     public void Normalize()
     {
+        UseCustomFor ??= new Dictionary<Stripher.Core.RecordKind, bool>();
+        CustomFor    ??= new Dictionary<Stripher.Core.RecordKind, string>();
         // An earlier test build's default texts said "Paid": they become the new "Spent" defaults.
         if (CustomPaidStripping == $"Gil Paid to Strip: {TitleStyle.CountPlaceholder}{TitleStyle.GilSign}")
             CustomPaidStripping = DefaultText(Stripher.Core.RecordKind.PaidStripping);
@@ -807,7 +845,7 @@ public sealed class RedressTitleStyle : TitleStyle
     }
 }
 
-/// <summary> An emote threshold table with its options: the Thresholds tab's, or a template's own. </summary>
+/// <summary> An emote threshold table with its options: the Triggers tab's, or a template's own. </summary>
 [Serializable]
 public class EmoteThresholdSet
 {
@@ -816,7 +854,7 @@ public class EmoteThresholdSet
 
     /// <summary>
     /// The titles this table had before 0.3.0, when titles belonged to emote tables. Read once, then moved to the Titles tab (the
-    /// Thresholds tab's table) or to the template (a template's own table) by <see cref="Configuration.Normalize"/>. Never written.
+    /// Triggers tab's table) or to the template (a template's own table) by <see cref="Configuration.Normalize"/>. Never written.
     /// </summary>
     [JsonIgnore]
     public TitleSet? LegacyTitles { get; set; }
@@ -864,11 +902,15 @@ public class EmoteThresholdSet
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<EmoteThreshold> Entries { get; set; } = [];
 
+    /// <summary> Consent policies for this table (0.4.0). </summary>
+    public ConsentSettings Consent { get; set; } = new();
+
     public EmoteThresholdSet Clone()
         => new()
         {
             PlayerToPlayerOnly = PlayerToPlayerOnly,
             Entries            = Entries.Select(e => e.Clone()).ToList(),
+            Consent            = Consent.Clone(),
         };
 
     /// <summary> Copy another table's rows in: emotes this table already has take the other row's count and on/off, new ones go at the end. </summary>
@@ -880,7 +922,10 @@ public class EmoteThresholdSet
             {
                 mine.Count   = e.Count;
                 mine.Enabled = e.Enabled;
-                mine.Redress = e.Redress;
+                mine.Redress    = e.Redress;
+                mine.PolicyId   = e.PolicyId;
+                mine.Everything = e.Everything;
+                mine.Pieces     = e.Pieces;
             }
             else
             {
@@ -892,6 +937,7 @@ public class EmoteThresholdSet
     public void Normalize()
     {
         Entries      ??= [];
+        Consent      ??= new ConsentSettings();
         var ids    = new HashSet<Guid>();
         var emotes = new HashSet<uint>();
         // An emote may only be in the table once; rows without an emote yet are kept.
@@ -904,7 +950,8 @@ public class EmoteThresholdSet
                 ids.Add(e.Id);
             }
 
-            e.Count = Math.Clamp(e.Count, EmoteThreshold.MinCount, EmoteThreshold.MaxCount);
+            e.Count  = Math.Clamp(e.Count, EmoteThreshold.MinCount, EmoteThreshold.MaxCount);
+            e.Pieces = Math.Clamp(e.Pieces, 1, EmoteThreshold.MaxPieces);
         }
     }
 }
@@ -967,6 +1014,9 @@ public class GilThreshold
 
     public int Pieces { get; set; } = 1;
 
+    /// <summary> The consent policy that decides whose trades count for this row (0.4.0), when its section enforces consent. </summary>
+    public Guid PolicyId { get; set; } = ConsentPolicy.DefaultId;
+
     public bool AddsToPots
         => Action is GilAction.AddToStripPots or GilAction.AddToRedressPots;
 
@@ -999,6 +1049,7 @@ public class GilThreshold
             Action     = Action,
             Everything = Everything,
             Pieces     = Pieces,
+            PolicyId   = PolicyId,
         };
 }
 
@@ -1011,7 +1062,8 @@ public class GilPot
     public bool Enabled { get; set; }
     public long Amount { get; set; }
 
-    /// <summary> Gil in the pot so far. Saved, so it survives restarts. </summary>
+    /// <summary> Gil in the pot so far. Saved, so it survives restarts. Not part of share codes or duplicates. </summary>
+    [Stripher.Core.NotShared]
     public long Filled { get; set; }
 
     public GilPot Clone(bool withFill)
@@ -1026,7 +1078,7 @@ public class GilPot
     }
 }
 
-/// <summary> A gil threshold table with its pots: the Thresholds tab's, or a template's own. </summary>
+/// <summary> A gil threshold table with its pots: the Triggers tab's, or a template's own. </summary>
 [Serializable]
 public class GilThresholdSet
 {
@@ -1041,6 +1093,9 @@ public class GilThresholdSet
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<GilThreshold> Entries { get; set; } = [];
 
+    /// <summary> Consent policies for this table (0.4.0). </summary>
+    public ConsentSettings Consent { get; set; } = new();
+
     public IEnumerable<GilPot> Pots
         => [StripSingle, StripFull, RedressSingle, RedressFull];
 
@@ -1048,6 +1103,7 @@ public class GilThresholdSet
     public GilThresholdSet Clone()
         => new()
         {
+            Consent       = Consent.Clone(),
             StripSingle   = StripSingle.Clone(false),
             StripFull     = StripFull.Clone(false),
             RedressSingle = RedressSingle.Clone(false),
@@ -1077,6 +1133,7 @@ public class GilThresholdSet
     public void Normalize()
     {
         Entries       ??= [];
+        Consent       ??= new ConsentSettings();
         StripSingle   ??= new GilPot();
         StripFull     ??= new GilPot();
         RedressSingle ??= new GilPot();
@@ -1140,7 +1197,7 @@ public class GilThresholdSet
             or (GilAction.AddToStripPots, GilAction.AddToRedressPots) or (GilAction.AddToRedressPots, GilAction.AddToStripPots);
 }
 
-/// <summary> Damage threshold settings, either the Thresholds tab's or a template's own. </summary>
+/// <summary> Damage threshold settings, either the Triggers tab's or a template's own. </summary>
 public readonly record struct ThresholdSettings(
     ThresholdMode Mode, float Percent, int StaticHp, bool Jitter, float JitterPercent, int JitterStaticHp);
 
@@ -1149,8 +1206,9 @@ public readonly record struct ThresholdSettings(
 /// switched to automatically when a linked Glamourer automation set becomes your character's enabled set.
 /// </summary>
 [Serializable]
-public class StripTemplate
+public class StripTemplate : Stripher.Core.IFoldered
 {
+    [Stripher.Core.NotShared]
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "New template";
 
@@ -1161,11 +1219,27 @@ public class StripTemplate
     public bool RandomizeOrder { get; set; }
     public bool HideWeaponAtEnd { get; set; } = true;
 
-    /// <summary> Glamourer automation designs. When one of them is the top enabled design of your enabled set, this template is used. </summary>
+    /// <summary>
+    /// Glamourer automation designs. When one of them is the top enabled design of your enabled set, this template is used. Tied to
+    /// your own Glamourer designs, so not part of share codes or duplicates.
+    /// </summary>
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    [Stripher.Core.NotShared]
     public List<AutomationLink> AutomationLinks { get; set; } = [];
 
-    // Per-template settings. "Use default" (true) means the Thresholds / Settings tab setting is used.
+    /// <summary>
+    /// The folder this template sits in, in the template list (0.4.0). Empty: none. A folder's templates are always next to each other
+    /// in <see cref="Configuration.Templates"/>, so the list order (which decides between templates linked to the same automation set)
+    /// is exactly what you see. Your own organization, so not part of share codes.
+    /// </summary>
+    [Stripher.Core.NotShared]
+    public string Folder { get; set; } = string.Empty;
+
+    /// <summary> Draw a separator line under this template in the list (0.4.0). Only for looks. </summary>
+    [Stripher.Core.NotShared]
+    public bool SeparatorAfter { get; set; }
+
+    // Per-template settings. "Use default" (true) means the Triggers / Modes / Settings tab setting is used.
     public bool UseDefaultThreshold { get; set; } = true;
     public ThresholdMode ThresholdMode { get; set; } = ThresholdMode.PercentOfMaxHp;
     public float ThresholdPercent { get; set; } = 25f;
@@ -1173,6 +1247,9 @@ public class StripTemplate
     public bool JitterEnabled { get; set; }
     public float JitterPercent { get; set; } = 5f;
     public int JitterStaticHp { get; set; } = 2000;
+
+    /// <summary> Consent for damage based stripping, used with the template's own damage threshold (0.4.0). </summary>
+    public ConsentSettings DamageConsent { get; set; } = new();
 
     public bool UseDefaultSequencing { get; set; } = true;
     public SequencingMode Sequencing { get; set; } = SequencingMode.Interleaved;
@@ -1186,15 +1263,30 @@ public class StripTemplate
     public bool UseDefaultStripTarget { get; set; } = true;
     public StripTarget StripTarget { get; set; } = StripTarget.Nothing;
 
-    /// <summary> Use the Thresholds tab's emote table. Off: this template's own table replaces it. </summary>
+    /// <summary> Use the Triggers tab's emote table. Off: this template's own table replaces it. </summary>
     public bool UseDefaultEmoteThresholds { get; set; } = true;
 
     public EmoteThresholdSet EmoteThresholds { get; set; } = new();
 
-    /// <summary> Use the Thresholds tab's gil table and pots. Off: this template's own replace them. </summary>
+    /// <summary> Use the Triggers tab's gil table and pots. Off: this template's own replace them. </summary>
     public bool UseDefaultGilThresholds { get; set; } = true;
 
     public GilThresholdSet GilThresholds { get; set; } = new();
+
+    /// <summary> Use the Triggers tab's Performance Mode settings. Off: this template's own replace them (0.4.0). </summary>
+    public bool UseDefaultPerformance { get; set; } = true;
+
+    public PerformanceSettings Performance { get; set; } = new();
+
+    /// <summary> Use the Modes tab's Gambling Mode settings. Off: this template's own replace them (0.4.0). </summary>
+    public bool UseDefaultGambling { get; set; } = true;
+
+    public GamblingSettings Gambling { get; set; } = new();
+
+    /// <summary> Use the Reactions tab's reactions. Off: this template's own replace them (0.4.0). </summary>
+    public bool UseDefaultReactions { get; set; } = true;
+
+    public ReactionSet Reactions { get; set; } = new();
 
     /// <summary> Use the Titles tab's titles. Off: this template's own replace them. </summary>
     public bool UseDefaultTitles { get; set; } = true;
@@ -1213,34 +1305,16 @@ public class StripTemplate
         JitterStaticHp    = d.JitterStaticHp;
     }
 
+    /// <summary>
+    /// A copy of this template with every shared setting (see Core/TemplateShare.cs), so settings added later are copied too. It has
+    /// no automation links, and its pots start empty.
+    /// </summary>
     public StripTemplate Duplicate(string name)
-        => new()
-        {
-            Name              = name,
-            Slots             = Slots.Select(s => s.Clone()).ToList(),
-            RandomizeOrder        = RandomizeOrder,
-            HideWeaponAtEnd       = HideWeaponAtEnd,
-            AutomationLinks       = [],
-            UseDefaultThreshold   = UseDefaultThreshold,
-            ThresholdMode         = ThresholdMode,
-            ThresholdPercent      = ThresholdPercent,
-            ThresholdStaticHp     = ThresholdStaticHp,
-            JitterEnabled         = JitterEnabled,
-            JitterPercent         = JitterPercent,
-            JitterStaticHp        = JitterStaticHp,
-            UseDefaultSequencing  = UseDefaultSequencing,
-            Sequencing            = Sequencing,
-            UseDefaultStripTarget = UseDefaultStripTarget,
-            UseContentMultiplier  = UseContentMultiplier,
-            UseRoleMultiplier     = UseRoleMultiplier,
-            StripTarget           = StripTarget,
-            UseDefaultEmoteThresholds = UseDefaultEmoteThresholds,
-            EmoteThresholds           = EmoteThresholds.Clone(),
-            UseDefaultGilThresholds   = UseDefaultGilThresholds,
-            GilThresholds             = GilThresholds.Clone(),
-            UseDefaultTitles          = UseDefaultTitles,
-            Titles                    = Titles.Clone(),
-        };
+    {
+        var copy = Stripher.Core.TemplateShare.Copy(this);
+        copy.Name = name;
+        return copy;
+    }
 
     /// <summary> The config of a gear slot (there is exactly one of each). </summary>
     public SlotConfig Get(ManagedSlot slot)
@@ -1385,6 +1459,13 @@ public class StripTemplate
 
         if (string.IsNullOrWhiteSpace(Name))
             Name = "Unnamed template";
+        DamageConsent ??= new ConsentSettings();
+        Performance   ??= new PerformanceSettings();
+        Performance.Normalize();
+        Gambling      ??= new GamblingSettings();
+        Gambling.Normalize();
+        Reactions     ??= new ReactionSet();
+        Reactions.Normalize();
         EmoteThresholds ??= new EmoteThresholdSet();
         EmoteThresholds.Normalize();
         GilThresholds ??= new GilThresholdSet();
@@ -1481,6 +1562,24 @@ public class Configuration : IPluginConfiguration
 
     public Guid ActiveTemplateId { get; set; }
 
+    /// <summary> 0.4.0: the template list's folders (empty ones too) and their order. See <see cref="Stripher.Core.FolderTree{T}"/>. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> TemplateLayout { get; set; } = [];
+
+    /// <summary> 0.4.0: the consent policy list's folders and their order. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> PolicyLayout { get; set; } = [];
+
+    /// <summary> Fits the template list and its folder layout together (the list is kept in the tree's order). </summary>
+    public void NormalizeFolders()
+    {
+        TemplateLayout ??= [];
+        Stripher.Core.FolderOps.Sync(Templates, TemplateLayout);
+    }
+
+    /// <summary> The Default strip template (0.4.0): it can be renamed and edited, but never deleted. </summary>
+    public Guid DefaultTemplateId { get; set; }
+
     /// <summary> Switch templates when your Glamourer automation set changes (only templates with linked sets). </summary>
     public bool FollowGlamourerAutomation { get; set; } = true;
 
@@ -1527,8 +1626,11 @@ public class Configuration : IPluginConfiguration
     /// <summary> Position can be locked with Dalamud's own "Pin window" (title bar menu). </summary>
     public bool LockQuickWindowSize { get; set; }
     public bool QuickWindowFrame { get; set; } = true;
-    /// <summary> Master switch for the server info bar entry. Off by default; the stats under it keep their own ticks. </summary>
-    public bool DtrEnabled { get; set; }
+    /// <summary> Master switch for the server info bar entry. On by default (0.4.0; off before); the stats under it keep their own ticks. </summary>
+    public bool DtrEnabled { get; set; } = true;
+
+    /// <summary> Show the damage per piece in the server info bar only while you're in combat (0.4.0). </summary>
+    public bool DtrPieceCombatOnly { get; set; } = true;
 
     public bool DtrStatus { get; set; } = true;
     public bool DtrTemplate { get; set; } = true;
@@ -1540,6 +1642,9 @@ public class Configuration : IPluginConfiguration
     public string DtrIconArmed { get; set; } = DefaultDtrIcons.Armed;
     public string DtrIconStripping { get; set; } = DefaultDtrIcons.Stripping;
     public string DtrIconOff { get; set; } = DefaultDtrIcons.Off;
+    public string DtrIconPerforming { get; set; } = DefaultDtrIcons.Performing;
+    public string DtrIconGambling { get; set; } = DefaultDtrIcons.Gambling;
+    public string DtrIconPreviewing { get; set; } = DefaultDtrIcons.Previewing;
     public string DtrIconTemplate { get; set; } = DefaultDtrIcons.Template;
     public string DtrIconPiece { get; set; } = DefaultDtrIcons.Piece;
     public string DtrIconStage { get; set; } = DefaultDtrIcons.Stage;
@@ -1597,6 +1702,9 @@ public class Configuration : IPluginConfiguration
         public const string Armed     = "b:BlueStar";
         public const string Stripping = "b:RedStar";
         public const string Off       = "b:Warning";
+        public const string Performing = "b:ElementFire";
+        public const string Gambling   = "b:Dice";
+        public const string Previewing = "b:CameraMode";
         public const string Template  = "b:ElementWater";
         public const string Piece     = "b:DamagePhysical";
         public const string Stage     = "c:Clock";
@@ -1606,10 +1714,10 @@ public class Configuration : IPluginConfiguration
     /// <summary> Go into panic mode as soon as a player synced through Lightless, PlayerSync or Snowcloak appears near you. </summary>
     public bool PanicOnSyncedPlayer { get; set; }
 
-    /// <summary> The Thresholds tab's emote table, used by templates that don't have their own. </summary>
+    /// <summary> The Triggers tab's emote table, used by templates that don't have their own. </summary>
     public EmoteThresholdSet EmoteThresholds { get; set; } = new();
 
-    /// <summary> The Thresholds tab's gil table and pots, used by templates that don't have their own. </summary>
+    /// <summary> The Triggers tab's gil table and pots, used by templates that don't have their own. </summary>
     public GilThresholdSet GilThresholds { get; set; } = new();
 
     /// <summary> The Titles tab's titles, used by templates that don't have their own. </summary>
@@ -1617,6 +1725,160 @@ public class Configuration : IPluginConfiguration
 
     /// <summary> The Titles tab's Permanent Titles. Not per template. </summary>
     public PermanentTitleSettings PermanentTitles { get; set; } = new();
+
+    /// <summary> Consent tab (0.4.0): the policies, the Default one first. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<ConsentPolicy> ConsentPolicies { get; set; } = [ConsentPolicy.NewDefault()];
+
+    /// <summary> The Triggers tab's damage section consent settings (0.4.0). </summary>
+    public ConsentSettings DamageConsent { get; set; } = new();
+
+    /// <summary> The Triggers tab's Performance Mode settings (0.4.0). </summary>
+    public PerformanceSettings Performance { get; set; } = new();
+
+    public PerformanceSettings PerformanceFor(StripTemplate t)
+        => t.UseDefaultPerformance ? Performance : t.Performance;
+
+    /// <summary> The Modes tab's Gambling Mode settings (0.4.0). </summary>
+    public GamblingSettings Gambling { get; set; } = new();
+
+    public GamblingSettings GamblingFor(StripTemplate t)
+        => t.UseDefaultGambling ? Gambling : t.Gambling;
+
+    // Settings > General > Enabled Strip Methods (0.4.0): each turns a whole way of stripping on or off.
+    public bool DamageStripping { get; set; } = true;
+    public bool EmoteStripping { get; set; } = true;
+    public bool GilStripping { get; set; } = true;
+    public bool PerformanceEnabled { get; set; } = true;
+    public bool GamblingEnabled { get; set; } = true;
+
+    /// <summary> 0.4.0: the game /stripher gamble starts (the last one picked from the Gamble button). </summary>
+    public GamblingGame LastGamblingGame { get; set; } = GamblingGame.Deathstrip;
+
+    /// <summary> Show a Dalamud notification when a consent policy blocks something (0.4.0). </summary>
+    public bool ConsentNotify { get; set; }
+
+    /// <summary> The Reactions tab's reactions (0.4.0). </summary>
+    public ReactionSet Reactions { get; set; } = new();
+
+    /// <summary> Master switch for reactions (0.4.0): off by default, since they send emotes and chat for you. </summary>
+    public bool ReactionsEnabled { get; set; }
+
+    /// <summary> 0.4.0: sources whose strip events fire no reactions (Reactions tab > Reaction Sources). Performance Mode never does. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<Stripher.Core.ReactionSource> ReactionSourcesOff { get; set; } = [];
+
+    public bool ReactsTo(Stripher.Core.ReactionSource source)
+        => source != Stripher.Core.ReactionSource.Performance && !(ReactionSourcesOff?.Contains(source) ?? false);
+
+    public ReactionSet ReactionsFor(StripTemplate t)
+        => t.UseDefaultReactions ? Reactions : t.Reactions;
+
+    /// <summary> When a session ends, sum it up in chat (Lifetime Stats tab, 0.4.0). </summary>
+    public bool SessionRecap { get; set; } = true;
+
+    /// <summary> Say in chat when a consent policy blocks something (0.4.0). </summary>
+    public bool ConsentChatFeedback { get; set; } = true;
+
+    /// <summary> The Default consent policy. Normalize() guarantees it exists. </summary>
+    [JsonIgnore]
+    public ConsentPolicy DefaultPolicy
+        => ConsentPolicies.FirstOrDefault(p => p.IsDefault) ?? ConsentPolicies[0];
+
+    /// <summary> A policy by id; the Default policy when it's gone. </summary>
+    public ConsentPolicy Policy(Guid id)
+        => ConsentPolicies.FirstOrDefault(p => p.Id == id) ?? DefaultPolicy;
+
+    /// <summary> The damage consent settings a template uses: the Triggers tab's, or its own with its own damage threshold. </summary>
+    public ConsentSettings DamageConsentFor(StripTemplate t)
+        => t.UseDefaultThreshold ? DamageConsent : t.DamageConsent;
+
+    /// <summary> Every consent settings object and threshold row that points at a policy, in the config and every template. </summary>
+    public IEnumerable<(Func<Guid> Get, Action<Guid> Set)> PolicyReferences()
+    {
+        IEnumerable<ConsentSettings> Sections(EmoteThresholdSet e, GilThresholdSet g)
+            => [e.Consent, g.Consent];
+
+        var sections = new List<ConsentSettings> { DamageConsent, Gambling.RollConsent };
+        sections.AddRange(Sections(EmoteThresholds, GilThresholds));
+        foreach (var t in Templates)
+        {
+            sections.Add(t.DamageConsent);
+            sections.Add(t.Gambling.RollConsent);
+            sections.AddRange(Sections(t.EmoteThresholds, t.GilThresholds));
+        }
+
+        foreach (var c in sections)
+            yield return (() => c.PolicyId, v => c.PolicyId = v);
+
+        foreach (var e in Templates.SelectMany(t => t.EmoteThresholds.Entries).Concat(EmoteThresholds.Entries))
+            yield return (() => e.PolicyId, v => e.PolicyId = v);
+
+        foreach (var g in Templates.SelectMany(t => t.GilThresholds.Entries).Concat(GilThresholds.Entries))
+            yield return (() => g.PolicyId, v => g.PolicyId = v);
+
+        foreach (var r in Templates.SelectMany(t => t.Gambling.Rules).Concat(Gambling.Rules))
+            yield return (() => r.PolicyId, v => r.PolicyId = v);
+    }
+
+    /// <summary> Remove a policy (never the Default one). Rows that used it take their section's policy, or Default. </summary>
+    public void RemovePolicy(ConsentPolicy policy)
+    {
+        if (policy.IsDefault || !ConsentPolicies.Remove(policy))
+            return;
+
+        foreach (var (e, g) in new[] { (EmoteThresholds, GilThresholds) }.Concat(Templates.Select(t => (t.EmoteThresholds, t.GilThresholds))))
+        {
+            if (e.Consent.PolicyId == policy.Id)
+                e.Consent.PolicyId = ConsentPolicy.DefaultId;
+            if (g.Consent.PolicyId == policy.Id)
+                g.Consent.PolicyId = ConsentPolicy.DefaultId;
+            foreach (var row in e.Entries.Where(r => r.PolicyId == policy.Id))
+                row.PolicyId = e.Consent.PolicyId;
+            foreach (var row in g.Entries.Where(r => r.PolicyId == policy.Id))
+                row.PolicyId = g.Consent.PolicyId;
+        }
+
+        foreach (var g in Templates.Select(t => t.Gambling).Append(Gambling))
+        {
+            if (g.RollConsent.PolicyId == policy.Id)
+                g.RollConsent.PolicyId = ConsentPolicy.DefaultId;
+            foreach (var r in g.Rules.Where(r => r.PolicyId == policy.Id))
+                r.PolicyId = g.RollConsent.PolicyId;
+        }
+
+        foreach (var (get, set) in PolicyReferences())
+            if (get() == policy.Id)
+                set(ConsentPolicy.DefaultId);
+    }
+
+    private void EnforceConsentWhereDefault()
+    {
+        static void On(ConsentSettings? c, IEnumerable<Guid> entries)
+        {
+            if (c != null && c.PolicyId == ConsentPolicy.DefaultId && entries.All(e => e == ConsentPolicy.DefaultId))
+                c.Enforce = true;
+        }
+
+        void Set(EmoteThresholdSet? e, GilThresholdSet? g, ConsentSettings? damage, GamblingSettings? gamble)
+        {
+            if (e != null)
+                On(e.Consent, (e.Entries ?? []).Select(x => x.PolicyId));
+            if (g != null)
+                On(g.Consent, (g.Entries ?? []).Select(x => x.PolicyId));
+            On(damage, []);
+            if (gamble != null)
+                On(gamble.RollConsent, (gamble.Rules ?? []).Select(x => x.PolicyId));
+        }
+
+        Set(EmoteThresholds, GilThresholds, DamageConsent, Gambling);
+        foreach (var t in Templates ?? [])
+            Set(t.EmoteThresholds, t.GilThresholds, t.DamageConsent, t.Gambling);
+    }
+
+    /// <summary> How many sections and rows use a policy. </summary>
+    public int PolicyUses(Guid id)
+        => PolicyReferences().Count(r => r.Get() == id);
 
     /// <summary> Glamourer's "Smallclothes (NPC)" item exists for these slots only (Glamourer/Gui/Equipment/ItemCombo.cs, Slot.IsEquipment()). </summary>
     public static bool HasSmallclothes(ManagedSlot slot)
@@ -1631,7 +1893,7 @@ public class Configuration : IPluginConfiguration
 
     // ---------------------------------------------------------------- Reset to Default, one part at a time. Templates are never touched.
 
-    /// <summary> The Thresholds tab's Default Damage Threshold section. The emote and gil tables are left as they are. </summary>
+    /// <summary> The Triggers tab's Default Damage Threshold section. The emote and gil tables are left as they are. </summary>
     public void ResetDamageThreshold()
     {
         var d = new Configuration();
@@ -1660,6 +1922,7 @@ public class Configuration : IPluginConfiguration
         LockQuickWindowSize   = d.LockQuickWindowSize;
         QuickWindowFrame = d.QuickWindowFrame;
         DtrEnabled            = d.DtrEnabled;
+        DtrPieceCombatOnly    = d.DtrPieceCombatOnly;
         DtrOrder              = d.DtrOrder;
         QuickOrder            = d.QuickOrder;
         QuickOff              = d.QuickOff;
@@ -1671,6 +1934,9 @@ public class Configuration : IPluginConfiguration
         DtrIconArmed          = d.DtrIconArmed;
         DtrIconStripping      = d.DtrIconStripping;
         DtrIconOff            = d.DtrIconOff;
+        DtrIconPerforming     = d.DtrIconPerforming;
+        DtrIconGambling       = d.DtrIconGambling;
+        DtrIconPreviewing     = d.DtrIconPreviewing;
         DtrIconTemplate       = d.DtrIconTemplate;
         DtrIconPiece          = d.DtrIconPiece;
         DtrIconStage          = d.DtrIconStage;
@@ -1695,6 +1961,11 @@ public class Configuration : IPluginConfiguration
         StripOnDeath              = d.StripOnDeath;
         HealOutOfCombat           = d.HealOutOfCombat;
         HealExcludeSelf           = d.HealExcludeSelf;
+        DamageStripping           = d.DamageStripping;
+        EmoteStripping            = d.EmoteStripping;
+        GilStripping              = d.GilStripping;
+        PerformanceEnabled        = d.PerformanceEnabled;
+        GamblingEnabled           = d.GamblingEnabled;
     }
 
     public void ResetContentTypes()
@@ -1737,7 +2008,7 @@ public class Configuration : IPluginConfiguration
     public StripTarget StripTargetFor(StripTemplate t)
         => t.UseDefaultStripTarget ? StripTarget : t.StripTarget;
 
-    /// <summary> The emote table a template uses: the Thresholds tab's, or its own. </summary>
+    /// <summary> The emote table a template uses: the Triggers tab's, or its own. </summary>
     public EmoteThresholdSet EmoteThresholdsFor(StripTemplate t)
         => t.UseDefaultEmoteThresholds ? EmoteThresholds : t.EmoteThresholds;
 
@@ -1745,7 +2016,7 @@ public class Configuration : IPluginConfiguration
     public TitleSet TitlesFor(StripTemplate t)
         => t.UseDefaultTitles ? Titles : t.Titles;
 
-    /// <summary> The gil table a template uses: the Thresholds tab's, or its own. </summary>
+    /// <summary> The gil table a template uses: the Triggers tab's, or its own. </summary>
     public GilThresholdSet GilThresholdsFor(StripTemplate t)
         => t.UseDefaultGilThresholds ? GilThresholds : t.GilThresholds;
 
@@ -1818,7 +2089,32 @@ public class Configuration : IPluginConfiguration
         if (DtrIconTemplate == "c:GlamouredDyed")
             DtrIconTemplate = DefaultDtrIcons.Template;
 
-        Version = 3;
+        // 4 (0.4.0): "Say in chat when a policy blocks something" is on by default; test builds saved it off.
+        if (Version < 4)
+            ConsentChatFeedback = true;
+        // 5 (0.4.0): "Enforce consent policies" is on by default. Test builds saved it off; turn it on wherever the section and all
+        // its entries still use the Default policy (which allows everyone), so nothing that worked stops working.
+        if (Version < 5)
+            EnforceConsentWhereDefault();
+        // 6 (0.4.0): reactions from deaths and from Redress, PANIC and session end are off by default.
+        if (Version < 6)
+        {
+            ReactionSourcesOff ??= [];
+            foreach (var source in new[] { Stripher.Core.ReactionSource.Death, Stripher.Core.ReactionSource.Other })
+                if (!ReactionSourcesOff.Contains(source))
+                    ReactionSourcesOff.Add(source);
+        }
+
+        // 7 (0.4.0): reactions from damage and healing are off by default too.
+        if (Version < 7)
+        {
+            ReactionSourcesOff ??= [];
+            foreach (var source in new[] { Stripher.Core.ReactionSource.Damage, Stripher.Core.ReactionSource.Healing })
+                if (!ReactionSourcesOff.Contains(source))
+                    ReactionSourcesOff.Add(source);
+        }
+
+        Version = 7;
         if (Templates.Count == 0)
         {
             var first = new StripTemplate { Name = "Default" };
@@ -1848,8 +2144,11 @@ public class Configuration : IPluginConfiguration
             t.Normalize();
         }
 
+        NormalizeFolders();
         if (Templates.All(t => t.Id != ActiveTemplateId))
             ActiveTemplateId = Templates[0].Id;
+        if (Templates.All(t => t.Id != DefaultTemplateId))
+            DefaultTemplateId = (Templates.FirstOrDefault(t => t.Name.Trim().Equals("Default", StringComparison.OrdinalIgnoreCase)) ?? Templates[0]).Id;
 
         foreach (var c in Enum.GetValues<ContentCategory>())
         {
@@ -1871,7 +2170,7 @@ public class Configuration : IPluginConfiguration
         GilThresholds ??= new GilThresholdSet();
         GilThresholds.Normalize();
 
-        // Before 0.3.0 the titles came with the Thresholds tab's emote table: they move to the Titles tab.
+        // Before 0.3.0 the titles came with the Triggers tab's emote table: they move to the Titles tab.
         if (EmoteThresholds.LegacyTitles is { } legacy)
         {
             Titles = legacy;
@@ -1882,6 +2181,45 @@ public class Configuration : IPluginConfiguration
         Titles.Normalize();
         PermanentTitles ??= new PermanentTitleSettings();
         PermanentTitles.Normalize();
+        NormalizeConsent();
+    }
+
+    private void NormalizeConsent()
+    {
+        ConsentPolicies = (ConsentPolicies ?? []).Where(p => p != null).ToList();
+        if (ConsentPolicies.All(p => !p.IsDefault))
+            ConsentPolicies.Insert(0, ConsentPolicy.NewDefault());
+        var ids = new HashSet<Guid>();
+        foreach (var p in ConsentPolicies)
+        {
+            if (p.Id == Guid.Empty || !ids.Add(p.Id))
+            {
+                p.Id = Guid.NewGuid();
+                ids.Add(p.Id);
+            }
+
+            p.Normalize();
+        }
+
+        // The Default policy always comes first.
+        var d = DefaultPolicy;
+        d.Folder = string.Empty;
+        ConsentPolicies.Remove(d);
+        ConsentPolicies.Insert(0, d);
+        PolicyLayout ??= [];
+        Stripher.Core.FolderOps.Sync(ConsentPolicies, PolicyLayout, 1);
+        DamageConsent ??= new ConsentSettings();
+        ReactionSourcesOff ??= [];
+        ReactionSourcesOff = ReactionSourcesOff.Distinct().ToList();
+        Performance   ??= new PerformanceSettings();
+        Performance.Normalize();
+        Gambling      ??= new GamblingSettings();
+        Gambling.Normalize();
+        Reactions     ??= new ReactionSet();
+        Reactions.Normalize();
+        foreach (var (get, set) in PolicyReferences().ToList())
+            if (!ids.Contains(get()))
+                set(ConsentPolicy.DefaultId);
     }
 
     public void Save()

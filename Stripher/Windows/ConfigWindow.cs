@@ -15,7 +15,7 @@ using Stripher.Ipc;
 
 namespace Stripher.Windows;
 
-public sealed class ConfigWindow : Window, IDisposable
+public sealed partial class ConfigWindow : Window, IDisposable
 {
     private const float LockColumnOffset = 260f;
 
@@ -33,7 +33,7 @@ public sealed class ConfigWindow : Window, IDisposable
     private Dictionary<string, string> _modList = [];
     private DateTime _modListFetched = DateTime.MinValue;
 
-    // The template shown in the Strip Order Templates editor. Not necessarily the one in use.
+    // The template shown in the Strip Templates editor. Not necessarily the one in use.
     private Guid _selectedTemplateId;
 
     // Dye dropdown: all dyes from the game's Stain sheet, and the dropdown's search text.
@@ -75,6 +75,32 @@ public sealed class ConfigWindow : Window, IDisposable
             MinimumSize = new Vector2(760, 460),
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
+
+        // 0.4.0: open or close the quick stats window from the title bar, with Glamourer's "pop out" icon.
+        _quickButton = new TitleBarButton
+        {
+            Icon        = FontAwesomeIcon.SquareArrowUpRight,
+            IconOffset  = new Vector2(1.5f, 1),
+            Priority    = 0,
+            Click       = _ =>
+            {
+                _config.ShowQuickWindow = !_config.ShowQuickWindow;
+                _config.Save();
+            },
+            ShowTooltip = () => ImGui.SetTooltip(_config.ShowQuickWindow
+                ? "Close the quick stats window. Same as /stripher stats."
+                : "Open the quick stats window. Same as /stripher stats."),
+        };
+        TitleBarButtons.Add(_quickButton);
+    }
+
+    private readonly TitleBarButton _quickButton;
+
+    /// <summary> The title bar button shows whether the quick stats window is open. </summary>
+    public override void PreDraw()
+    {
+        _quickButton.IconColor = _config.ShowQuickWindow ? LightBlue : null;
+        base.PreDraw();
     }
 
     public void Dispose() { }
@@ -103,7 +129,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
     /// <summary>
     /// Opens the window on a tab. If it's already open on another tab, it stays open and switches to this one (0.3.0); if it's already
-    /// open on this tab, it closes. The Strip Order Templates tab opens with the template in use selected.
+    /// open on this tab, it closes. The Strip Templates tab opens with the template in use selected.
     /// </summary>
     public void ToggleOn(Tab tab)
     {
@@ -136,6 +162,7 @@ public sealed class ConfigWindow : Window, IDisposable
     public override void Draw()
     {
         DrawAdvancedDyeWindow();
+        _fileDialog.Draw();
         DrawStatusLine();
         if (!ImGui.BeginTabBar("##stripherTabs"))
             return;
@@ -154,17 +181,31 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Strip Order Templates###stripOrder", TabFlags(Tab.StripOrder)))
+        if (ImGui.BeginTabItem("Strip Templates###stripOrder", TabFlags(Tab.StripOrder)))
         {
             _currentTab = Tab.StripOrder;
             DrawStripOrder();
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Thresholds###thresholds"))
+        if (ImGui.BeginTabItem("Triggers###thresholds"))
         {
             _currentTab = Tab.None;
             DrawThresholds();
+            ImGui.EndTabItem();
+        }
+
+        if (ImGui.BeginTabItem("Modes###social"))
+        {
+            _currentTab = Tab.None;
+            DrawModesTab();
+            ImGui.EndTabItem();
+        }
+
+        if (ImGui.BeginTabItem("Reactions###reactions"))
+        {
+            _currentTab = Tab.None;
+            DrawReactionsTab();
             ImGui.EndTabItem();
         }
 
@@ -175,31 +216,105 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Content Types"))
+        if (ImGui.BeginTabItem("Consent###consent"))
         {
             _currentTab = Tab.None;
-            DrawResettable("content", DrawContent, "Content Types", "Every content type will be ticked again, with every multiplier at x1.",
-                _config.ResetContentTypes);
+            DrawConsentTab();
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("Job Types###roles"))
+        // The last tab of the main group: its right edge is where the gap before Lifetime Stats starts.
+        var lastOpen = ImGui.BeginTabItem("Content & Jobs###multipliers");
+        var groupEnd = ImGui.GetItemRectMax().X;
+        if (lastOpen)
         {
             _currentTab = Tab.None;
-            DrawResettable("roles", DrawJobs, "Job Types", "Every job will be ticked again, with every multiplier at x1.", _config.ResetJobs);
+            DrawMultipliers();
             ImGui.EndTabItem();
         }
 
-        // Trailing: stands on its own at the right end of the tab bar.
+        // Lifetime Stats stands apart at the window's right edge: an invisible, unclickable tab fills the gap.
+        DrawTabGap(groupEnd, "Lifetime Stats");
         if (ImGui.BeginTabItem("Lifetime Stats###lifetime", ImGuiTabItemFlags.Trailing))
         {
             _currentTab = Tab.None;
-            if (ImGui.CollapsingHeader("Lifetime Gil Records###gilRecords", ImGuiTreeNodeFlags.DefaultOpen))
-                DrawLifetimeRecords();
+            DrawLifetimeStatsTab();
             ImGui.EndTabItem();
         }
 
         ImGui.EndTabBar();
+    }
+
+    /// <summary>
+    /// Fills the tab bar from <paramref name="groupEnd"/> up to where a last tab labelled <paramref name="lastLabel"/> just fits against
+    /// the right edge, with tabs that have no colors, no visible text and can't be clicked. This ImGui can't size a tab directly and
+    /// caps every tab at 20 font heights, so the gap is several filler tabs whose widths come from their (invisible) labels: spaces
+    /// and dots, picked so the total is within about a pixel.
+    /// </summary>
+    private static void DrawTabGap(float groupEnd, string lastLabel)
+    {
+        var style    = ImGui.GetStyle();
+        var barRight = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+        var tabExtra = 2 * style.FramePadding.X + 1;
+        var spacing  = style.ItemInnerSpacing.X;
+        var lastW    = ImGui.CalcTextSize(lastLabel).X + tabExtra;
+        // From the end of the group: spacing, the fillers (each followed by spacing), then the last tab. One pixel of slack keeps the
+        // bar from ever needing to shrink its tabs.
+        var remaining = barRight - groupEnd - spacing - lastW - 1;
+        var maxTab    = ImGui.GetFontSize() * 20;
+        var space     = ImGui.CalcTextSize(" ").X;
+        var dot       = ImGui.CalcTextSize(".").X;
+        if (space <= 0 || dot <= 0)
+            return;
+
+        var labels = new List<string>();
+        while (remaining >= tabExtra + spacing + Math.Min(space, dot))
+        {
+            var target = Math.Min(remaining - spacing, maxTab) - tabExtra;
+            labels.Add(FillLabel(target, space, dot));
+            remaining -= ImGui.CalcTextSize(labels[^1]).X + tabExtra + spacing;
+            if (labels.Count > 50)
+                break;
+        }
+
+        if (labels.Count == 0)
+            return;
+
+        var clear = new Vector4(0, 0, 0, 0);
+        ImGui.PushStyleColor(ImGuiCol.Tab, clear);
+        ImGui.PushStyleColor(ImGuiCol.TabHovered, clear);
+        ImGui.PushStyleColor(ImGuiCol.TabActive, clear);
+        ImGui.PushStyleColor(ImGuiCol.TabUnfocused, clear);
+        ImGui.PushStyleColor(ImGuiCol.TabUnfocusedActive, clear);
+        ImGui.PushStyleColor(ImGuiCol.Text, clear);
+        ImGui.BeginDisabled();
+        for (var i = 0; i < labels.Count; ++i)
+            ImGui.TabItemButton($"{labels[i]}###tabGap{i}", ImGuiTabItemFlags.Trailing | ImGuiTabItemFlags.NoTooltip);
+        ImGui.EndDisabled();
+        ImGui.PopStyleColor(6);
+    }
+
+    /// <summary> Spaces and dots whose width comes closest to <paramref name="target"/> without going over. </summary>
+    private static string FillLabel(float target, float space, float dot)
+    {
+        var best  = string.Empty;
+        var bestW = 0f;
+        for (var dots = 0; dots <= 12; ++dots)
+        {
+            var left = target - dots * dot;
+            if (left < 0)
+                break;
+
+            var spaces = (int)Math.Floor(left / space);
+            var w      = spaces * space + dots * dot;
+            if (w > bestW)
+            {
+                bestW = w;
+                best  = new string(' ', spaces) + new string('.', dots);
+            }
+        }
+
+        return best.Length > 0 ? best : " ";
     }
 
     // ------------------------------------------------------------------ reset to default
@@ -216,7 +331,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.EndChild();
 
         var popup = $"Reset {tabName} to default?###{id}ResetConfirm";
-        if (ImGui.Button($"Reset to Default##{id}Reset"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, $" Reset to Default##{id}Reset"))
             ImGui.OpenPopup(popup);
         Tooltip($"Put every setting on the {tabName} tab back to its default. Asks first. Your strip templates are never changed.");
 
@@ -273,6 +388,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var mainWidth = IconButtonWidth(mainIcon, mainLabel);
         var redress   = c.SessionActive;
         var redressW  = redress ? IconButtonWidth(FontAwesomeIcon.Tshirt, " Redress") + style.ItemSpacing.X : 0;
+        redressW += IconButtonWidth(FontAwesomeIcon.Music, PerformLabel) + IconButtonWidth(FontAwesomeIcon.Dice, GambleLabel) + 2 * style.ItemSpacing.X;
         var checksW   = 2 * IconWidth(FontAwesomeIcon.CheckCircle) + 3 * style.ItemSpacing.X;
         ImGui.SameLine(ImGui.GetWindowContentRegionMax().X - mainWidth - redressW - checksW);
 
@@ -289,6 +405,10 @@ public sealed class ConfigWindow : Window, IDisposable
             : "Penumbra not found (optional: only needed for mod stages).");
 
         ImGui.SameLine(0, 2 * style.ItemSpacing.X);
+        DrawPerformButton();
+        ImGui.SameLine();
+        DrawGambleButton();
+        ImGui.SameLine();
         if (redress)
         {
             DrawRedressButton();
@@ -315,10 +435,21 @@ public sealed class ConfigWindow : Window, IDisposable
     }
 
     internal (FontAwesomeIcon Icon, Vector4 Color, string Text, string Help) StateInfo()
-        => _config.Panicked ? (FontAwesomeIcon.ExclamationTriangle, Red, "Disarmed", "PANIC mode: nothing is taken off until you click Resume or type /stripher resume.")
-         : !_config.Enabled ? (FontAwesomeIcon.ShieldAlt, Yellow, "Disabled", "Stripher is off (Settings tab > Enabled).")
-         : _plugin.Controller.SessionActive ? (FontAwesomeIcon.Fire, Pink, "Stripping", "A strip session is running. Redress with the Redress button or /stripher redress.")
-         : (FontAwesomeIcon.ShieldAlt, Green, "Armed", "Armed: damage in combat and emote thresholds will strip you.");
+        => _plugin.Controller.Status switch
+        {
+            StripStatus.Disarmed => (FontAwesomeIcon.ExclamationTriangle, Red, "Disarmed", "PANIC mode: nothing is taken off until you click Resume or type /stripher resume."),
+            StripStatus.Disabled => (FontAwesomeIcon.ShieldAlt, Yellow, "Disabled", "Stripher is off (Settings tab > Enabled)."),
+            StripStatus.Previewing => (FontAwesomeIcon.Eye, LightBlue, "Previewing",
+                "A strip preview is running (Strip Templates tab > Strip Preview). Nothing else strips you until it ends."),
+            StripStatus.PerformingAndGambling => (FontAwesomeIcon.Music, Pink, "Performing & Gambling",
+                "Performance Mode and Gambling Mode are running. /stripher perform and /stripher gamble stop them."),
+            StripStatus.Performing => (FontAwesomeIcon.Music, Pink, "Performing", "Performance Mode is running. /stripher perform stops it."),
+            StripStatus.Gambling => (FontAwesomeIcon.Dice, Pink, "Gambling", "Gambling Mode is running. /stripher gamble stops it."),
+            StripStatus.FullyStripped => (FontAwesomeIcon.Fire, Pink, "Fully Stripped",
+                "Every piece is off. Redress with the Redress button or /stripher redress."),
+            StripStatus.Stripping => (FontAwesomeIcon.Fire, Pink, "Stripping", "A strip session is running. Redress with the Redress button or /stripher redress."),
+            _ => (FontAwesomeIcon.ShieldAlt, Green, "Armed", "Armed: the strip methods you have on will strip you."),
+        };
 
     internal void DrawTemplateItem()
     {
@@ -327,7 +458,108 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.SameLine();
         ImGui.TextUnformatted(_config.ActiveTemplate.Name);
         ImGui.EndGroup();
-        Tooltip("The strip template in use (Strip Order Templates tab).");
+        Tooltip("The strip template in use (Strip Templates tab).");
+    }
+
+    private string PerformLabel
+        => _plugin.Controller.PerformanceActive ? " Stop" : " Perform";
+
+    private string GambleLabel
+        => _plugin.Controller.Game is { } game ? $" Stop {game.Name()}" : " Gamble";
+
+    /// <summary> Starts or stops Performance Mode (0.4.0). Also used by the quick stats window. </summary>
+    internal void DrawPerformButton()
+        => DrawModeToggle(true);
+
+    /// <summary> Starts or stops Gambling Mode (0.4.0). Also used by the quick stats window. </summary>
+    internal void DrawGambleButton()
+        => DrawModeToggle(false);
+
+    private void DrawModeToggle(bool performance)
+    {
+        var c       = _plugin.Controller;
+        var running = performance ? c.PerformanceActive : c.GamblingActive;
+        // Push and pop must match, and so must Begin/EndDisabled: decide all of them from the state before the click, which may change it.
+        var blocked = !running && !(performance ? c.CanStartPerformance : c.CanStartGambling);
+        ImGui.BeginDisabled(blocked);
+        if (running)
+            ImGui.PushStyleColor(ImGuiCol.Text, Pink);
+        var clicked = performance
+            ? ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Music, $"{PerformLabel}##statusPerform")
+            : ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Dice, $"{GambleLabel}##statusGamble");
+        if (running)
+            ImGui.PopStyleColor();
+        ImGui.EndDisabled();
+        if (clicked)
+        {
+            if (performance)
+            {
+                // 0.4.0: pick With Emote or No Emote; when only one can start, it starts at once.
+                var styles = c.AvailableStyles;
+                if (running)
+                    c.StopPerformance();
+                else if (styles.Count == 1)
+                    c.StartPerformance(styles[0]);
+                else
+                    ImGui.OpenPopup("##performPicker");
+            }
+            else if (running)
+                c.StopGambling();
+            else if (GamblingGames.InOrder.Where(g => c.GameBlockedText(g) == null).ToList() is [var only])
+                c.StartGambling(only); // only one game can start: no menu needed
+            else
+                ImGui.OpenPopup("##gamblePicker");
+        }
+
+        if (performance && ImGui.BeginPopup("##performPicker"))
+        {
+            foreach (var style in PerformanceStyleExtensions.InOrder)
+            {
+                var why = c.StyleBlockedText(style);
+                ImGui.BeginDisabled(why != null);
+                IconText(style.Icon(), Pink);
+                ImGui.SameLine();
+                if (ImGui.Selectable($"{style.Name()}##perform{style}", false))
+                    c.StartPerformance(style);
+                ImGui.EndDisabled();
+                Tooltip(why ?? (style == PerformanceStyle.Emote
+                    ? "Follow your dances: each listed dance takes pieces off on its own timing while you do it. Same as /stripher perform."
+                    : "A plain timer: pieces come off on the No emote timing, whatever you do. Same as /stripher timer."));
+            }
+
+            ImGui.EndPopup();
+        }
+
+        // 0.4.0: Gamble asks which game to play.
+        if (!performance && ImGui.BeginPopup("##gamblePicker"))
+        {
+            foreach (var game in GamblingGames.InOrder)
+            {
+                var why = c.GameBlockedText(game);
+                ImGui.BeginDisabled(why != null);
+                IconText(game.Icon(), Pink);
+                ImGui.SameLine();
+                if (ImGui.Selectable($"{game.Name()}##pick{game}", false))
+                    c.StartGambling(game);
+                ImGui.EndDisabled();
+                Tooltip(why ?? (game == GamblingGame.Deathstrip
+                    ? "A deathroll against your target: whoever rolls a 1 loses, and if it's you, you strip."
+                    : "Your Strip Roulette rules: rolls that land on your numbers strip or redress you."));
+            }
+
+            ImGui.EndPopup();
+        }
+
+        if (blocked)
+            Tooltip(c.ModeBlockedText(performance) ?? string.Empty);
+        else if (performance)
+            Tooltip(running
+                ? $"Performance Mode is running{(c.PerformanceNextIn is { } n ? $": next piece in {n:0}s" : string.Empty)}. Click to stop it."
+                : "Start Performance Mode: pick With Emote or No Emote (Modes tab > Performance Mode).\nSame as /stripher perform and /stripher timer.");
+        else
+            Tooltip(running
+                ? $"{c.Game?.Name()} is running{(c.DeathstripLimit is { } lim ? $": game on, next roll out of {lim}" : string.Empty)}. Click to stop it."
+                : "Start Gambling Mode: pick Deathstrip or Strip Roulette (Modes tab > Gambling Mode).\n/stripher gamble starts the last game played.");
     }
 
     internal void DrawRedressButton()
@@ -383,7 +615,7 @@ public sealed class ConfigWindow : Window, IDisposable
         else
             ImGui.TextColored(Yellow, $"{category} (off)");
         ImGui.EndGroup();
-        Tooltip($"Content type here: {CategoryName(category)}{(contentOn ? string.Empty : ", not ticked on the Content Types tab")}."
+        Tooltip($"Content type here: {CategoryName(category)}{(contentOn ? string.Empty : ", not ticked under Content & Jobs > Content Types")}."
           + (string.IsNullOrEmpty(_plugin.Content.CurrentDutyName) ? string.Empty : $"\nDuty: {_plugin.Content.CurrentDutyName}"));
 
         ImGui.SameLine(0, gap);
@@ -400,7 +632,7 @@ public sealed class ConfigWindow : Window, IDisposable
         else
             ImGui.TextUnformatted(jobText);
         ImGui.EndGroup();
-        Tooltip($"Your job and role: {(role is { } r ? RoleName(r) : "no role")}{(roleOn ? string.Empty : ", not ticked on the Job Types tab")}.");
+        Tooltip($"Your job and role: {(role is { } r ? RoleName(r) : "no role")}{(roleOn ? string.Empty : ", not ticked under Content & Jobs > Job Types")}.");
 
         ImGui.SameLine(0, gap);
         DrawThresholdHere();
@@ -621,9 +853,9 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         ImGui.Spacing();
-        ImGui.TextUnformatted("Quick stats window:");
+        ImGui.TextUnformatted("Quick Stats window:");
         var quick = _config.ShowQuickWindow;
-        if (ImGui.Checkbox("Show the quick stats window", ref quick))
+        if (ImGui.Checkbox("Show the Quick Stats window", ref quick))
         {
             _config.ShowQuickWindow = quick;
             changed                 = true;
@@ -673,10 +905,10 @@ public sealed class ConfigWindow : Window, IDisposable
         Help("Stripher's stats in the game's server info bar, at the top right of the screen, as one entry.\n"
           + "Click: redress. Right-click: PANIC Dress!, or Resume when already in panic mode.\n"
           + "Ctrl + click: open or close this window. Ctrl + right-click: open or close the quick stats window.\n"
-          + "Shift + click: this window on Strip Order Templates, with the template in use selected. Shift + right-click: on Settings.\n"
+          + "Shift + click: this window on Strip Templates, with the template in use selected. Shift + right-click: on Settings.\n"
           + "Dalamud's own settings (Server Info Bar) can move or hide the whole entry.");
         var dtr = _config.DtrEnabled;
-        if (ImGui.Checkbox("Show stats in the server info bar", ref dtr))
+        if (ImGui.Checkbox("Show stats in the Server Info Bar", ref dtr))
         {
             _config.DtrEnabled = dtr;
             changed            = true;
@@ -749,8 +981,26 @@ public sealed class ConfigWindow : Window, IDisposable
             {
                 // The status has an icon per state, each on a row of its own under it, lined up in the icon column.
                 changed |= StatusIconRow("armed", "Armed", () => _config.DtrIconArmed, v => _config.DtrIconArmed = v);
-                changed |= StatusIconRow("stripping", "Stripping", () => _config.DtrIconStripping, v => _config.DtrIconStripping = v);
+                changed |= StatusIconRow("stripping", "Stripping or Fully Stripped", () => _config.DtrIconStripping, v => _config.DtrIconStripping = v);
+                changed |= StatusIconRow("performing", "Performing", () => _config.DtrIconPerforming, v => _config.DtrIconPerforming = v);
+                changed |= StatusIconRow("gambling", "Gambling", () => _config.DtrIconGambling, v => _config.DtrIconGambling = v);
+                changed |= StatusIconRow("previewing", "Previewing", () => _config.DtrIconPreviewing, v => _config.DtrIconPreviewing = v);
                 changed |= StatusIconRow("off", "Disabled or disarmed", () => _config.DtrIconOff, v => _config.DtrIconOff = v);
+            }
+
+            if (withIcons && key == StatKeys.Piece)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TableNextColumn();
+                ImGui.TableNextColumn();
+                ImGui.TableNextColumn();
+                var combat = _config.DtrPieceCombatOnly;
+                if (ImGui.Checkbox("Show only when in combat", ref combat))
+                {
+                    _config.DtrPieceCombatOnly = combat;
+                    changed                    = true;
+                }
             }
 
             ImGui.PopID();
@@ -800,11 +1050,36 @@ public sealed class ConfigWindow : Window, IDisposable
                 _plugin.Controller.OnDisabled();
         }
 
+        // 0.4.0: each way of being stripped can be turned off on its own.
         ImGui.Spacing();
-        ImGui.TextUnformatted("Redress options:");
-        ImGui.TextDisabled("Manual Redress Commands:");
-        ImGui.TextDisabled("/stripher redress");
-        ImGui.TextDisabled("/stripher panic - for emergencies");
+        ImGui.Separator();
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Enabled Strip Methods:");
+        Help("Turn a whole stripping method on or off. Disabled methods do nothing at all, whatever their own settings say.\n"
+          + "Method settings are kept, so turning it back on picks up where you left off.");
+        ImGui.Indent();
+        changed |= MethodToggle("Damage based stripping", _config.DamageStripping, v => _config.DamageStripping = v,
+            "Damage in combat takes pieces off (Triggers tab > Default Damage Triggers).");
+        changed |= MethodToggle("Emote based stripping", _config.EmoteStripping, v => _config.EmoteStripping = v,
+            "Emotes other players use on you take pieces off (Triggers tab > Default Emote Triggers).");
+        changed |= MethodToggle("Gil based stripping", _config.GilStripping, v => _config.GilStripping = v,
+            "Gil traded to or from you takes pieces off or puts them back (Triggers tab > Default Gil Triggers).");
+        changed |= MethodToggle("Performance mode", _config.PerformanceEnabled, v => _config.PerformanceEnabled = v,
+            "Auto strip on a timer with or without a dance (Modes tab > Performance Mode).");
+        changed |= MethodToggle("Gambling mode", _config.GamblingEnabled, v => _config.GamblingEnabled = v,
+            "Play Deathstrip or Strip Roulette, stripping when you lose (Modes tab > Gambling Mode).");
+        ImGui.Unindent();
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Redress Options:");
+        // 0.4.0: easy to spot at a glance, without shouting.
+        ImGui.TextColored(Pink, "Manual Redress Commands:");
+        ImGui.Indent();
+        ImGui.TextColored(Pink, "/stripher redress");
+        ImGui.TextColored(Pink, "/stripher panic - for emergencies");
+        ImGui.Unindent();
         var ooc = _config.RedressAfterOutOfCombat;
         if (ImGui.Checkbox("Redress after being out of combat for", ref ooc))
         {
@@ -815,7 +1090,8 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.SameLine();
         ImGui.BeginDisabled(!_config.RedressAfterOutOfCombat);
         {
-            ImGui.SetNextItemWidth(100);
+            // Wide enough for 4 digits and the - / + buttons.
+            ImGui.SetNextItemWidth(ImGui.CalcTextSize("9999").X + 2 * ImGui.GetStyle().FramePadding.X + 2 * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X));
             var secs = _config.RedressOutOfCombatSeconds;
             if (ImGui.InputInt("##ooc", ref secs, 1, 10))
             {
@@ -824,7 +1100,7 @@ public sealed class ConfigWindow : Window, IDisposable
             }
 
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(90);
+            ImGui.SetNextItemWidth(ComboWidth("seconds", "minutes", "hours", "days"));
             var unit = _config.RedressOutOfCombatUnit;
             if (ImGui.BeginCombo("##oocUnit", UnitName(unit)))
             {
@@ -872,7 +1148,9 @@ public sealed class ConfigWindow : Window, IDisposable
           + "limit break, which revives you on the spot (within 5 yalms of where you died, no loading screen).");
 
         ImGui.Spacing();
-        ImGui.TextUnformatted("Healing options:");
+        ImGui.Separator();
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Healing Options:");
         var heal = _config.RedressOnHeal;
         if (ImGui.Checkbox("Redress when healed", ref heal))
         {
@@ -886,7 +1164,7 @@ public sealed class ConfigWindow : Window, IDisposable
           + "Example: at step 3 with 150 / 200 damage, 200 healing takes you back to step 2 with 150 / 200.\n"
           + "Any HP you gain in combat counts (heals, regen, potions, drain). Overheal never raises your HP, so it doesn't count.\n"
           + "Out of combat healing only counts with \"Healing out of combat counts too\" below.\n"
-          + "Only damage stripping uses this; emotes have their own redress emotes (Thresholds tab).");
+          + "Only damage stripping uses this; emotes have their own redress emotes (Triggers tab).");
 
         if (_config.RedressOnHeal)
         {
@@ -968,7 +1246,9 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         ImGui.Spacing();
-        ImGui.TextUnformatted("Stripping options:");
+        ImGui.Separator();
+        ImGui.Spacing();
+        ImGui.TextUnformatted("Stripping Options:");
         var stripDeath = _config.StripOnDeath;
         if (ImGui.Checkbox("Fully strip when you die", ref stripDeath))
         {
@@ -1001,7 +1281,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var changed = false;
 
         // Same layout as Glamourer's Designs and Automation tabs: a list on the left, the selected entry on the right.
-        if (ImGui.BeginChild("##templateSelector", new Vector2(200 * ImGuiHelpers.GlobalScale, 0), true))
+        if (ImGui.BeginChild("##templateSelector", new Vector2(224 * ImGuiHelpers.GlobalScale, 0), true))
             changed |= DrawTemplateSelector(ref selected);
         ImGui.EndChild();
 
@@ -1014,106 +1294,79 @@ public sealed class ConfigWindow : Window, IDisposable
             _config.Save();
     }
 
+    private readonly SelectorState _templateSelector = new();
+
     private bool DrawTemplateSelector(ref StripTemplate selected)
     {
-        var changed = false;
-        var buttons = ImGui.GetFrameHeightWithSpacing();
-
-        if (ImGui.BeginChild("##templateList", new Vector2(0, -buttons), false))
+        var sel = selected;
+        var isDefault = sel.Id == _config.DefaultTemplateId;
+        var canDelete = _config.Templates.Count > 1 && !isDefault && ImGui.GetIO().KeyCtrl;
+        StripTemplate? created = null;
+        var o = new SelectorOptions<StripTemplate>
         {
-            foreach (var t in _config.Templates)
+            Color  = t => t.Id == _config.ActiveTemplateId ? Green : null,
+            Prefix = t =>
             {
-                var active = t.Id == _config.ActiveTemplateId;
-                if (active)
-                    ImGui.PushStyleColor(ImGuiCol.Text, Green);
-                if (ImGui.Selectable($"{t.Name}##{t.Id}", t.Id == selected.Id))
+                if (t.AutomationLinks.Count == 0)
+                    return;
+
+                ImGui.PushFont(UiBuilder.IconFont);
+                ImGui.TextColored(LightBlue, FontAwesomeIcon.Link.ToIconString());
+                ImGui.PopFont();
+                Tooltip("Linked to Glamourer automation: " + string.Join(", ", t.AutomationLinks.Select(LinkLabel)));
+                ImGui.SameLine();
+            },
+            Tooltip = t => (t.Id == _config.ActiveTemplateId ? "In use." : "Not in use. Double-click to use it.")
+              + (t.AutomationLinks.Count == 0 ? string.Empty : "\nLinked to: " + string.Join(", ", t.AutomationLinks.Select(LinkLabel)))
+              + "\nDrag to reorder, or onto a folder.",
+            DoubleClick = Activate,
+            Before =
+            [
+                new(FontAwesomeIcon.Plus, "new", "Create a new template with the default strip order.", false, () =>
                 {
-                    _selectedTemplateId = t.Id;
-                    selected            = t;
-                }
-
-                if (active)
-                    ImGui.PopStyleColor();
-
-                if (ImGui.IsItemHovered())
+                    created = new StripTemplate { Name = UniqueName("New template") };
+                    _config.Templates.Add(created);
+                }),
+                new(FontAwesomeIcon.ShareAlt, "share", ShareTemplateTip, false, () => ImGui.OpenPopup("##sharePopup")),
+                new(FontAwesomeIcon.Clone, "copy", "Duplicate the selected template (without its automation links).", false, () =>
                 {
-                    if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
-                        changed |= Activate(t);
-                    var links = t.AutomationLinks.Count == 0
-                        ? string.Empty
-                        : "\nLinked to: " + string.Join(", ", t.AutomationLinks.Select(LinkLabel));
-                    ImGui.SetTooltip((active ? "In use." : "Not in use. Double-click to use it.") + links);
-                }
-            }
-        }
-
-        ImGui.EndChild();
-
-        if (ImGuiComponents.IconButton("##newTemplate", FontAwesomeIcon.Plus))
+                    created        = sel.Duplicate(UniqueName($"{sel.Name} (copy)"));
+                    created.Folder = sel.Folder;
+                    _config.Templates.Insert(_config.Templates.IndexOf(sel) + 1, created);
+                }),
+            ],
+            After =
+            [
+                new(FontAwesomeIcon.Trash, "delete", isDefault
+                        ? "The Default template can't be deleted. You can still rename and change it."
+                        : _config.Templates.Count > 1 ? "Delete the selected template. Hold Ctrl while clicking." : "You need at least one template.",
+                    !canDelete, () =>
+                    {
+                        var index = _config.Templates.IndexOf(sel);
+                        _config.Templates.Remove(sel);
+                        if (sel.Id == _config.ActiveTemplateId)
+                            _config.ActiveTemplateId = _config.Templates[0].Id;
+                        created = _config.Templates[Math.Clamp(index, 0, _config.Templates.Count - 1)];
+                    }),
+            ],
+        };
+        o.Popups = () =>
         {
-            var t = new StripTemplate { Name = UniqueName("New template") };
-            _config.Templates.Add(t);
-            _selectedTemplateId = t.Id;
-            selected            = t;
-            changed             = true;
-        }
+            var s = sel;
+            var c = DrawSharePopup(ref s);
+            if (!ReferenceEquals(s, sel))
+                created = s;
+            return c;
+        };
 
-        Tooltip("Create a new template with the default strip order.");
-
-        ImGui.SameLine();
-        if (ImGuiComponents.IconButton("##copyTemplate", FontAwesomeIcon.Clone))
+        var changed = DrawSelector("templates", _templateSelector, _config.Templates, _config.TemplateLayout, ref selected, o);
+        if (created != null)
         {
-            var t = selected.Duplicate(UniqueName($"{selected.Name} (copy)"));
-            _config.Templates.Insert(_config.Templates.IndexOf(selected) + 1, t);
-            _selectedTemplateId = t.Id;
-            selected            = t;
-            changed             = true;
+            selected = created;
+            changed  = true;
         }
 
-        Tooltip("Duplicate the selected template (without its automation links).");
-
-        var index = _config.Templates.IndexOf(selected);
-        ImGui.SameLine();
-        ImGui.BeginDisabled(index <= 0);
-        if (ImGuiComponents.IconButton("##templateUp", FontAwesomeIcon.ArrowUp))
-        {
-            (_config.Templates[index - 1], _config.Templates[index]) = (_config.Templates[index], _config.Templates[index - 1]);
-            changed = true;
-        }
-
-        ImGui.EndDisabled();
-        Tooltip("Move up. When several templates are linked to the same automation set, the highest one is used.");
-
-        ImGui.SameLine();
-        ImGui.BeginDisabled(index < 0 || index >= _config.Templates.Count - 1);
-        if (ImGuiComponents.IconButton("##templateDown", FontAwesomeIcon.ArrowDown))
-        {
-            (_config.Templates[index + 1], _config.Templates[index]) = (_config.Templates[index], _config.Templates[index + 1]);
-            changed = true;
-        }
-
-        ImGui.EndDisabled();
-        Tooltip("Move down.");
-
-        // Like Glamourer, deleting needs Ctrl held down so it can't happen by accident.
-        ImGui.SameLine();
-        var canDelete = _config.Templates.Count > 1 && ImGui.GetIO().KeyCtrl;
-        ImGui.BeginDisabled(!canDelete);
-        if (ImGuiComponents.IconButton("##deleteTemplate", FontAwesomeIcon.Trash))
-        {
-            _config.Templates.Remove(selected);
-            if (selected.Id == _config.ActiveTemplateId)
-                _config.ActiveTemplateId = _config.Templates[0].Id;
-            selected            = _config.Templates[Math.Clamp(index, 0, _config.Templates.Count - 1)];
-            _selectedTemplateId = selected.Id;
-            changed             = true;
-        }
-
-        ImGui.EndDisabled();
-        Tooltip(_config.Templates.Count > 1
-            ? "Delete the selected template. Hold Ctrl while clicking."
-            : "You need at least one template.");
-
+        _selectedTemplateId = selected.Id;
         return changed;
     }
 
@@ -1121,44 +1374,98 @@ public sealed class ConfigWindow : Window, IDisposable
     {
         var changed = false;
 
+        // 0.4.0: the Use button says whether the template is in use, then the label and the name.
+        var inUse = t.Id == _config.ActiveTemplateId;
+        ImGui.BeginDisabled(inUse);
+        if (inUse)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Green);
+            ImGuiComponents.IconButtonWithText(FontAwesomeIcon.CheckCircle, " Currently In Use##useTemplate");
+            ImGui.PopStyleColor();
+        }
+        else if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Play, " Use This Template##useTemplate"))
+        {
+            changed |= Activate(t);
+        }
+
+        ImGui.EndDisabled();
+        Tooltip(inUse ? "This is the template in use." : "Use this template now. Same as double-clicking it in the list.");
+        ImGui.SameLine(0, 3 * ImGui.GetStyle().ItemSpacing.X);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Template Name:");
+        ImGui.SameLine();
         var name = t.Name;
-        ImGui.SetNextItemWidth(250 * ImGuiHelpers.GlobalScale);
-        if (ImGui.InputText("Template Name", ref name, 64))
+        ImGui.SetNextItemWidth(200 * ImGuiHelpers.GlobalScale);
+        if (ImGui.InputText("##templateName", ref name, 64))
         {
             t.Name  = name;
             changed = true;
         }
 
-        if (t.Id == _config.ActiveTemplateId)
+        if (t.Id == _config.DefaultTemplateId)
         {
-            ImGui.TextColored(Green, "In use.");
-            if (_plugin.Controller.SessionActive && _plugin.Controller.SessionTemplateName != t.Name)
-            {
-                ImGui.SameLine();
-                ImGui.TextDisabled("The fight in progress keeps its own template; this one takes over from the next fight.");
-            }
-        }
-        else
-        {
-            if (ImGui.Button("Use this template"))
-                changed |= Activate(t);
             ImGui.SameLine();
-            ImGui.TextDisabled("Not in use.");
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextDisabled("(Default template: can't be deleted)");
         }
+
+        if (inUse && _plugin.Controller.SessionActive && _plugin.Controller.SessionTemplateName != t.Name)
+            ImGui.TextDisabled("The fight in progress keeps its own template; this one takes over from the next fight.");
 
         if (ImGui.CollapsingHeader($"Glamourer Automation Links ({t.AutomationLinks.Count})###links"))
             changed |= DrawAutomationLinks(t);
 
+        // 0.4.0: one section for everything a template can set for itself, each part a sub-section.
         var custom = (t.UseDefaultSequencing ? 0 : 1) + (t.UseDefaultStripTarget ? 0 : 1);
-        if (ImGui.CollapsingHeader($"Template Settings ({(custom == 0 ? "all default" : $"{custom} own")})###settings"))
-            changed |= DrawTemplateSettings(t);
-
         var ownThresholds = (t.UseDefaultThreshold ? 0 : 1) + (t.UseDefaultEmoteThresholds ? 0 : 1) + (t.UseDefaultGilThresholds ? 0 : 1);
-        if (ImGui.CollapsingHeader($"Template Thresholds ({(ownThresholds == 0 ? "all default" : $"{ownThresholds} own")})###templateThresholds"))
-            changed |= DrawTemplateThresholds(t);
+        var ownModes = (t.UseDefaultPerformance ? 0 : 1) + (t.UseDefaultGambling ? 0 : 1);
+        var own = custom + ownThresholds + ownModes + (t.UseDefaultTitles ? 0 : 1) + (t.UseDefaultReactions ? 0 : 1);
+        if (ImGui.CollapsingHeader($"Template Settings, Triggers, Modes, Titles & Reactions ({(own == 0 ? "all default" : $"{own} own")})###templateAll"))
+        {
+            if (ImGui.TreeNodeEx($"Template Settings ({(custom == 0 ? "all default" : $"{custom} own")})###settings", ImGuiTreeNodeFlags.Framed))
+            {
+                changed |= DrawTemplateSettings(t);
+                ImGui.TreePop();
+            }
 
-        if (ImGui.CollapsingHeader($"Template Titles ({(t.UseDefaultTitles ? "default" : "own")})###templateTitles"))
-            changed |= DrawTemplateTitles(t);
+            if (ImGui.TreeNodeEx($"Template Triggers ({(ownThresholds == 0 ? "all default" : $"{ownThresholds} own")})###templateThresholds",
+                    ImGuiTreeNodeFlags.Framed))
+            {
+                changed |= DrawTemplateThresholds(t);
+                ImGui.TreePop();
+            }
+
+            if (ImGui.TreeNodeEx($"Template Modes ({(ownModes == 0 ? "all default" : $"{ownModes} own")})###templateSocial", ImGuiTreeNodeFlags.Framed))
+            {
+                ImGui.Indent();
+                if (SubSection("Performance Mode###tPerformance"))
+                {
+                    changed |= DrawTemplatePerformance(t);
+                    ImGui.Spacing();
+                }
+
+                if (SubSection("Gambling Mode###tGambling"))
+                {
+                    changed |= DrawTemplateGambling(t);
+                    ImGui.Spacing();
+                }
+
+                ImGui.Unindent();
+                ImGui.TreePop();
+            }
+
+            if (ImGui.TreeNodeEx($"Template Titles ({(t.UseDefaultTitles ? "default" : "own")})###templateTitles", ImGuiTreeNodeFlags.Framed))
+            {
+                changed |= DrawTemplateTitles(t);
+                ImGui.TreePop();
+            }
+
+            if (ImGui.TreeNodeEx($"Template Reactions ({(t.UseDefaultReactions ? "default" : "own")})###templateReactions", ImGuiTreeNodeFlags.Framed))
+            {
+                changed |= DrawTemplateReactions(t);
+                ImGui.TreePop();
+            }
+        }
 
         ImGui.Separator();
 
@@ -1178,7 +1485,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         Help("Uses the game's own 'weapon visible' toggle through Glamourer. The weapon stays equipped.");
 
-        if (ImGui.Button("Reset to Default Order"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, " Reset to Default Order"))
         {
             // Gear slots go back to the default order; Body (Mod) slots keep their own order, after the gear.
             t.Slots = ManagedSlotExtensions.DefaultOrder.Select(t.Get).Concat(t.Slots.Where(x => x.IsBodyMod)).ToList();
@@ -1196,10 +1503,13 @@ public sealed class ConfigWindow : Window, IDisposable
             changed = true;
         }
 
-        Help("Adds a Body (Mod) item to the strip order. It isn't gear: it changes your bare body mod with Penumbra stages (turn mods\n"
-          + "on/off, or change a mod's options), and takes its turn in the strip order like any other slot. Add as many as you like.\n"
+        Help("Adds a Body (Mod) item to the strip order. It isn't gear: it changes your bare body mod with Penumbra stages (turn mod options\n"
+          + "or entire mods on/off), and takes its turn in the strip order like any other slot. Add as many as you like.\n"
           + "\"Set Default\" next to its name picks the body mod its new stages start with. Hold Ctrl and click its trash button to remove it.");
 
+        // Strip Preview (0.4.0), between the order buttons and the slot list.
+        ImGui.Separator();
+        DrawPreview(t);
         ImGui.Separator();
         // Column positions are computed from the arrow buttons' size and Dalamud's global UI scale, so the headers line up
         // with the rows at any font size.
@@ -1207,8 +1517,10 @@ public sealed class ConfigWindow : Window, IDisposable
         var slotTextX = rowStart + 2 * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X);
         var lockX     = rowStart + LockColumnOffset * ImGuiHelpers.GlobalScale;
 
-        ImGui.SetCursorPosX(slotTextX);
-        ImGui.TextDisabled("Order #. Slot");
+        ImGui.TextDisabled("Order");
+        Tooltip("Use the arrows to move a slot up or down the strip order. The top slot comes off first.");
+        ImGui.SameLine(slotTextX);
+        ImGui.TextDisabled("#. Slot");
         ImGui.SameLine(lockX);
         ImGui.TextDisabled("Lock");
         Help("A locked slot is never taken off or changed, and moves down to the Locked group. Example: lock Neck and Wrists to keep "
@@ -1268,12 +1580,12 @@ public sealed class ConfigWindow : Window, IDisposable
                 if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                     ImGui.SetTooltip("Remove this Body (Mod) item and its stages. Hold Ctrl while clicking.");
                 ImGui.SameLine();
-                ImGui.SetNextItemWidth(110);
+                ImGui.SetNextItemWidth(ComboWidth("Strip", "Stages"));
                 ImGui.BeginDisabled();
-                EnumCombo("##mode", StripMode.Replace, _ => { }, v => v.ToString());
+                EnumCombo("##mode", StripMode.Replace, _ => { }, ModeName);
                 ImGui.EndDisabled();
                 if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                    ImGui.SetTooltip("Body (Mod) only replaces: there is nothing to take off.");
+                    ImGui.SetTooltip("Body (Mod) only has stages: there is nothing to take off.");
                 ImGui.Indent(40);
                 changed |= DrawReplaceEditor(t, slot);
                 ImGui.Unindent(40);
@@ -1304,8 +1616,8 @@ public sealed class ConfigWindow : Window, IDisposable
             if (!slot.Locked)
             {
                 ImGui.SameLine();
-                ImGui.SetNextItemWidth(110);
-                changed |= EnumCombo("##mode", slot.Mode, v => slot.Mode = v, v => v.ToString());
+                ImGui.SetNextItemWidth(ComboWidth("Strip", "Stages"));
+                changed |= EnumCombo("##mode", slot.Mode, v => slot.Mode = v, ModeName);
 
                 if (slot.Mode == StripMode.Strip)
                 {
@@ -1335,7 +1647,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var changed = false;
 
         var useContent = t.UseContentMultiplier;
-        if (ImGui.Checkbox("Apply content type multipliers (Content Types tab)", ref useContent))
+        if (ImGui.Checkbox("Apply content type multipliers (Content & Jobs tab)", ref useContent))
         {
             t.UseContentMultiplier = useContent;
             changed                = true;
@@ -1344,7 +1656,7 @@ public sealed class ConfigWindow : Window, IDisposable
         Help("These multiply the active damage threshold with the relevant content type multiplier.");
 
         var useRole = t.UseRoleMultiplier;
-        if (ImGui.Checkbox("Apply job multipliers (Job Types tab)", ref useRole))
+        if (ImGui.Checkbox("Apply job multipliers (Content & Jobs tab)", ref useRole))
         {
             t.UseRoleMultiplier = useRole;
             changed             = true;
@@ -1392,15 +1704,16 @@ public sealed class ConfigWindow : Window, IDisposable
         return changed;
     }
 
-    /// <summary> A template's own damage and emote thresholds, which replace the Thresholds tab's when "Use default" is unticked. </summary>
+    /// <summary> A template's own damage and emote thresholds, which replace the Triggers tab's when "Use default" is unticked. </summary>
     private bool DrawTemplateThresholds(StripTemplate t)
     {
         var changed = false;
         ImGui.Indent();
-        if (SubSection("Damage Threshold###tDamage"))
+        if (SubSection("Damage Triggers###tDamage"))
         {
+            MethodOffWarning(_config.DamageStripping, "Damage based stripping");
             var defThreshold = t.UseDefaultThreshold;
-            if (ImGui.Checkbox("Use default damage threshold (Thresholds tab)", ref defThreshold))
+            if (ImGui.Checkbox("Use default damage triggers (Triggers tab)", ref defThreshold))
             {
                 // Start the template's own values from the current defaults.
                 if (!defThreshold)
@@ -1414,12 +1727,13 @@ public sealed class ConfigWindow : Window, IDisposable
                 changed               = true;
             }
 
-            Help("Ticked: this template uses the damage threshold from the Thresholds tab.\n"
-              + "Untick to give this template its own damage threshold and jitter, which replace the Thresholds tab's while this template is in use.");
+            Help("Ticked: this template uses the damage threshold from the Triggers tab.\n"
+              + "Untick to give this template its own damage threshold and jitter, which replace the Triggers tab's while this template is in use.");
 
             if (!t.UseDefaultThreshold)
             {
                 ImGui.Indent();
+                changed |= DrawSectionConsent($"tdamage{t.Id}", t.DamageConsent, "damage");
                 ImGui.TextUnformatted("Damage needed per strip step");
                 var v = _config.ThresholdFor(t);
                 if (DrawThresholdEditor(ref v))
@@ -1431,8 +1745,8 @@ public sealed class ConfigWindow : Window, IDisposable
 
                 ImGui.Unindent();
                 ImGui.Spacing();
-                if (ConfirmButton("tDamageReset", "Reset to Default", null, null, "Reset this template's damage threshold?",
-                        "Puts this template's own damage threshold and jitter back to their defaults. Its emote thresholds are not changed."))
+                if (ConfirmButton("tDamageReset", " Reset to Default", FontAwesomeIcon.Undo, null, "Reset this template's damage threshold?",
+                        "Puts this template's own damage threshold and jitter back to their defaults. Its emote triggers are not changed."))
                 {
                     t.ResetDamageThreshold();
                     changed = true;
@@ -1444,23 +1758,24 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.Spacing();
         }
 
-        if (SubSection("Emote Thresholds###tEmotes"))
+        if (SubSection("Emote Triggers###tEmotes"))
         {
+            MethodOffWarning(_config.EmoteStripping, "Emote based stripping");
             var defEmotes = t.UseDefaultEmoteThresholds;
-            if (ImGui.Checkbox("Use default emote thresholds (Thresholds tab)", ref defEmotes))
+            if (ImGui.Checkbox("Use default emote triggers (Triggers tab)", ref defEmotes))
             {
                 t.UseDefaultEmoteThresholds = defEmotes;
                 changed                     = true;
             }
 
-            Help("Untick to give this template its own emote table, which replaces the Thresholds tab's while this template is in use.\n"
+            Help("Untick to give this template its own emote table, which replaces the Triggers tab's while this template is in use.\n"
               + "Switching tables or templates starts every emote counter over.");
 
             if (!t.UseDefaultEmoteThresholds)
             {
                 var global = _config.EmoteThresholds.Entries.Count(e => e.EmoteId != 0);
                 ImGui.BeginDisabled(global == 0);
-                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.FileImport, " Import from Thresholds tab##importEmotes"))
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.FileImport, " Import from Triggers tab##importEmotes"))
                 {
                     t.EmoteThresholds.ImportFrom(_config.EmoteThresholds);
                     changed = true;
@@ -1468,9 +1783,9 @@ public sealed class ConfigWindow : Window, IDisposable
 
                 ImGui.EndDisabled();
                 Tooltip(global == 0
-                    ? "The Thresholds tab has no emotes to import."
-                    : $"Copy the Thresholds tab's {global} emote(s) into this template's table.\n"
-                  + "Emotes already in this table take the Thresholds tab's count and on/off.");
+                    ? "The Triggers tab has no emotes to import."
+                    : $"Copy the Triggers tab's {global} emote(s) into this template's table.\n"
+                  + "Emotes already in this table take the Triggers tab's count and on/off.");
 
                 ImGui.Spacing();
                 changed |= DrawEmoteThresholds($"t{t.Id}", t.EmoteThresholds);
@@ -1479,29 +1794,30 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.Spacing();
         }
 
-        if (SubSection("Gil Thresholds###tGil"))
+        if (SubSection("Gil Triggers###tGil"))
         {
+            MethodOffWarning(_config.GilStripping, "Gil based stripping");
             var defGil = t.UseDefaultGilThresholds;
-            if (ImGui.Checkbox("Use default gil thresholds (Thresholds tab)", ref defGil))
+            if (ImGui.Checkbox("Use default gil triggers (Triggers tab)", ref defGil))
             {
                 t.UseDefaultGilThresholds = defGil;
                 changed                   = true;
             }
 
-            Help("Untick to give this template its own gil table and pots, which replace the Thresholds tab's while this template is in use.\n"
+            Help("Untick to give this template its own gil table and pots, which replace the Triggers tab's while this template is in use.\n"
               + "Each table keeps the gil in its own pots, so switching tables or templates doesn't empty them.");
 
             if (!t.UseDefaultGilThresholds)
             {
                 var global = _config.GilThresholds.Entries.Count;
-                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.FileImport, " Import from Thresholds tab##importGil"))
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.FileImport, " Import from Triggers tab##importGil"))
                 {
                     t.GilThresholds.ImportFrom(_config.GilThresholds);
                     changed = true;
                 }
 
-                Tooltip($"Copy the Thresholds tab's pot settings and its {global} gil entr{(global == 1 ? "y" : "ies")} into this template's table.\n"
-                  + "The pots take the Thresholds tab's amounts and ticks (the gil already in them stays), and the entries go at the end.");
+                Tooltip($"Copy the Triggers tab's pot settings and its {global} gil entr{(global == 1 ? "y" : "ies")} into this template's table.\n"
+                  + "The pots take the Triggers tab's amounts and ticks (the gil already in them stays), and the entries go at the end.");
 
                 ImGui.Spacing();
                 changed |= DrawGilThresholds($"tg{t.Id}", t.GilThresholds);
@@ -1555,6 +1871,12 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextWrapped("Switch to and use this template automatically when one of the designs configured below is detected as enabled in your character's Glamourer "
           + "automation set (i.e. if its first box ticked). If several linked designs are on in Glamourer, Stripher will pick the template which matches the highest enabled design in Glamourer. "
           + "Picking a template by hand still works until another Glamourer design change is detected.");
+
+        // 0.4.0: the list order decides between templates linked to the same design; the arrows that explained it are gone.
+        var position = _config.Templates.IndexOf(t) + 1;
+        ImGui.TextColored(LightBlue, $"Priority: #{position} of {_config.Templates.Count} in the template list.");
+        Help("When several templates are linked to the same automation design, the one highest in the template list is used.\n"
+          + "Drag templates in the list to change their order.");
         ImGui.Spacing();
 
         if (!_config.FollowGlamourerAutomation)
@@ -1766,10 +2088,14 @@ public sealed class ConfigWindow : Window, IDisposable
         return name;
     }
 
+    /// <summary> The gear dropdown's names: Strip, or Stages (StripMode.Replace keeps its old name in saved settings). </summary>
+    private static string ModeName(StripMode m)
+        => m == StripMode.Replace ? "Stages" : "Strip";
+
     private bool DrawReplaceEditor(StripTemplate t, SlotConfig slot)
     {
         var changed = false;
-        if (!ImGui.TreeNode($"Replace Stages ({slot.Stages.Count})###stages"))
+        if (!ImGui.TreeNode($"Stages ({slot.Stages.Count})###stages"))
             return false;
 
         if (slot.IsBodyMod)
@@ -1805,7 +2131,7 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.AlignTextToFramePadding();
             ImGui.TextColored(LightBlue, $"Stage {s + 1}");
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(220);
+            ImGui.SetNextItemWidth(ComboWidth("Glamourer item swap", "Penumbra mod on/off", "Penumbra mod option", "Visor"));
             changed |= EnumCombo("##type", stage.Type, v =>
             {
                 stage.Type = v;
@@ -2608,10 +2934,12 @@ public sealed class ConfigWindow : Window, IDisposable
     private void DrawThresholds()
     {
         var changed = false;
-        if (ImGui.CollapsingHeader("Default Damage Threshold###gDamage", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("Default Damage Triggers###gDamage", ImGuiTreeNodeFlags.DefaultOpen))
         {
+            MethodOffWarning(_config.DamageStripping, "Damage based stripping");
             if (!_config.ActiveTemplate.UseDefaultThreshold)
                 ImGui.TextColored(Yellow, $"Not in use right now: the template \"{_config.ActiveTemplate.Name}\" has its own damage threshold.");
+            changed |= DrawSectionConsent("damage", _config.DamageConsent, "damage");
             ImGui.TextUnformatted("Damage needed per strip step");
             var threshold = _config.ThresholdFor(new StripTemplate());
             if (DrawThresholdEditor(ref threshold))
@@ -2625,32 +2953,33 @@ public sealed class ConfigWindow : Window, IDisposable
                 changed                   = true;
             }
 
-            ImGui.TextDisabled("Strip templates use these settings unless they have their own (Strip Order Templates tab > Template Thresholds).");
             ImGui.Spacing();
-            if (ConfirmButton("gDamageReset", "Reset to Default", null, null, "Reset the default damage threshold?",
-                    "Puts the damage threshold and jitter back to their defaults. Your emote and gil thresholds and strip templates are not changed."))
+            if (ConfirmButton("gDamageReset", " Reset to Default", FontAwesomeIcon.Undo, null, "Reset the default damage threshold?",
+                    "Puts the damage threshold and jitter back to their defaults. Your emote and gil triggers and strip templates are not changed."))
             {
                 _config.ResetDamageThreshold();
                 changed = true;
             }
 
-            Tooltip("Put the default damage threshold back to its default. Asks first.\nThe emote and gil thresholds below are not changed.");
+            Tooltip("Put the default damage threshold back to its default. Asks first.\nThe emote and gil triggers below are not changed.");
             ImGui.Spacing();
         }
 
-        if (ImGui.CollapsingHeader("Default Emote Thresholds###gEmotes", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("Default Emote Triggers###gEmotes", ImGuiTreeNodeFlags.DefaultOpen))
         {
+            MethodOffWarning(_config.EmoteStripping, "Emote based stripping");
             var active = _config.ActiveTemplate;
             if (!active.UseDefaultEmoteThresholds)
-                ImGui.TextColored(Yellow, $"Not in use right now: the template \"{active.Name}\" has its own emote thresholds.");
+                ImGui.TextColored(Yellow, $"Not in use right now: the template \"{active.Name}\" has its own emote triggers.");
             changed |= DrawEmoteThresholds("global", _config.EmoteThresholds);
         }
 
-        if (ImGui.CollapsingHeader("Default Gil Thresholds###gGil", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("Default Gil Triggers###gGil", ImGuiTreeNodeFlags.DefaultOpen))
         {
+            MethodOffWarning(_config.GilStripping, "Gil based stripping");
             var active = _config.ActiveTemplate;
             if (!active.UseDefaultGilThresholds)
-                ImGui.TextColored(Yellow, $"Not in use right now: the template \"{active.Name}\" has its own gil thresholds.");
+                ImGui.TextColored(Yellow, $"Not in use right now: the template \"{active.Name}\" has its own gil triggers.");
             changed |= DrawGilThresholds("globalGil", _config.GilThresholds);
         }
 
@@ -2658,7 +2987,7 @@ public sealed class ConfigWindow : Window, IDisposable
             _config.Save();
     }
 
-    /// <summary> An emote threshold table with its options and buttons: the Thresholds tab's, or a template's own. </summary>
+    /// <summary> An emote threshold table with its options and buttons: the Triggers tab's, or a template's own. </summary>
     private bool DrawEmoteThresholds(string id, EmoteThresholdSet set)
     {
         var changed = false;
@@ -2669,9 +2998,12 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             ImGui.PushTextWrapPos();
             ImGui.TextColored(Yellow, "Emotes aren't being detected: Stripher couldn't hook the game's emote handler, probably after a "
-              + "game update. Emote thresholds do nothing until Stripher is updated.");
+              + "game update. Emote triggers do nothing until Stripher is updated.");
             ImGui.PopTextWrapPos();
         }
+
+        changed |= DrawSectionConsent("emotes", set.Consent, "emotes", () => set.Entries.Count,
+            (_, n) => set.Entries.ForEach(e => e.PolicyId = n));
 
         var p2p = set.PlayerToPlayerOnly;
         if (ImGui.Checkbox("Include only player to player emotes", ref p2p))
@@ -2689,7 +3021,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.PopStyleColor();
         if (add)
         {
-            set.Entries.Add(new EmoteThreshold());
+            set.Entries.Add(new EmoteThreshold { PolicyId = set.Consent.PolicyId });
             changed = true;
         }
 
@@ -2705,7 +3037,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.EndDisabled();
         Tooltip("Remove every emote from this table. Asks first.");
 
-        if (set.Entries.Count > 0 && ImGui.BeginTable("##emoteTable", 7, ImGuiTableFlags.SizingFixedFit))
+        if (set.Entries.Count > 0 && ImGui.BeginTable("##emoteTable", 10, ImGuiTableFlags.SizingFixedFit))
         {
             var inUse = ReferenceEquals(set, _plugin.Controller.EmoteSetInUse);
 
@@ -2717,10 +3049,15 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextDisabled("Emote");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Does");
-            Help("Strip: reaching the number takes one piece off (the same step damage causes).\n"
-              + "Redress: reaching the number puts the last piece that came off back on.\n"
+            Help("Strip: reaching the number takes pieces off (the same steps damage causes).\n"
+              + "Redress: reaching the number puts the last pieces that came off back on.\n"
               + "Each row keeps its own count, so strip and redress emotes don't affect each other's counts.\n"
               + "A redress emote only counts while something is off.");
+            ImGui.TableNextColumn();
+            ImGui.TableNextColumn();
+            ImGui.TextDisabled("Pieces");
+            Help($"Exactly: this many pieces come off (or go back on), 1 to {EmoteThreshold.MaxPieces}.\n"
+              + "Everything: every piece comes off, or everything goes back on (the same as Redress).");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Times");
             Help($"How many times someone must do this emote on you for one strip or redress step.\n"
@@ -2729,6 +3066,10 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TextDisabled("Progress");
             Help("How many times it has been done on you since its last step. Only the table in use counts.\n"
               + "Switching tables or templates, or restarting the game, starts every counter over.");
+            ImGui.TableNextColumn();
+            ImGui.TextDisabled("Consent");
+            Help("The consent policy that decides whose emotes count for this entry (Consent tab).\n"
+              + "Only used while \"Enforce consent policies\" is ticked above.");
             ImGui.TableNextColumn();
 
             int? up = null, down = null, remove = null;
@@ -2762,7 +3103,7 @@ public sealed class ConfigWindow : Window, IDisposable
                 ImGui.TableNextColumn();
                 DrawEmoteIcon(e.EmoteId);
                 ImGui.SameLine();
-                changed |= EmoteCombo(set, e, 230 * scale);
+                changed |= EmoteCombo(set, e, Math.Min(230 * scale, EmoteComboWidth + ImGui.GetFrameHeight()));
 
                 ImGui.TableNextColumn();
                 ImGui.SetNextItemWidth(ImGui.CalcTextSize("Redress").X + 2 * ImGui.GetStyle().FramePadding.X + ImGui.GetFrameHeight() + 4 * scale);
@@ -2782,6 +3123,30 @@ public sealed class ConfigWindow : Window, IDisposable
 
                     ImGui.EndCombo();
                 }
+
+                ImGui.TableNextColumn();
+                ImGui.SetNextItemWidth(ComboWidth("Exactly", "Everything"));
+                if (ImGui.BeginCombo("##how", e.Everything ? "Everything" : "Exactly"))
+                {
+                    if (ImGui.Selectable("Exactly", !e.Everything))
+                    {
+                        e.Everything = false;
+                        changed      = true;
+                    }
+
+                    if (ImGui.Selectable("Everything", e.Everything))
+                    {
+                        e.Everything = true;
+                        changed      = true;
+                    }
+
+                    ImGui.EndCombo();
+                }
+
+                ImGui.TableNextColumn();
+                ImGui.BeginDisabled(e.Everything);
+                changed |= NumberField("pieces", e.Pieces, v => e.Pieces = (int)v, 1, EmoteThreshold.MaxPieces, 1, "999");
+                ImGui.EndDisabled();
 
                 ImGui.TableNextColumn();
                 // Shown as "100,000" until the mouse is on it; then it's a plain number box, so you type digits only. The box is just
@@ -2831,10 +3196,16 @@ public sealed class ConfigWindow : Window, IDisposable
                     ImGui.TextDisabled("-");
 
                 ImGui.TableNextColumn();
+                ImGui.BeginDisabled(!set.Consent.Enforce);
+                changed |= PolicyCombo("##policy", e.PolicyId, v => e.PolicyId = v, PolicyComboWidth);
+                ImGui.EndDisabled();
+
+                ImGui.TableNextColumn();
                 ImGui.PushStyleColor(ImGuiCol.Text, Red);
-                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Trash, " Remove##removeEmote"))
+                if (ImGuiComponents.IconButton("##removeEmote", FontAwesomeIcon.Trash))
                     remove = i;
                 ImGui.PopStyleColor();
+                Tooltip("Remove this entry.");
 
                 ImGui.PopID();
             }
@@ -2874,7 +3245,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var rec  = _plugin.Controller.CurrentRecords;
         ImGui.TextUnformatted($"{name}:");
         ImGui.Indent();
-        foreach (var kind in Enum.GetValues<RecordKind>())
+        foreach (var kind in Enum.GetValues<RecordKind>().Where(k => k.IsGil()))
             DrawRecord(kind.ToString(), RecordName(kind), rec[kind], () => _plugin.Records.Reset(key, kind));
         ImGui.Unindent();
         ImGui.Spacing();
@@ -2886,7 +3257,11 @@ public sealed class ConfigWindow : Window, IDisposable
             RecordKind.EarnedStripping  => "Gil earned stripping",
             RecordKind.EarnedRedressing => "Gil earned redressing",
             RecordKind.PaidStripping    => "Gil spent to strip myself",
-            _                           => "Gil spent to redress myself",
+            RecordKind.PaidRedressing   => "Gil spent to redress myself",
+            RecordKind.PiecesStripped       => "Pieces stripped",
+            RecordKind.TimesFullyStripped   => "Times fully stripped",
+            RecordKind.DeathsWhileStripping => "Deaths while stripping",
+            _                               => "Emotes received",
         };
 
     private void DrawRecord(string id, string label, long value, System.Action reset)
@@ -2898,7 +3273,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextColored(Green, $"{GilText(value)} gil");
         ImGui.SameLine(400 * ImGuiHelpers.GlobalScale);
         ImGui.BeginDisabled(value == 0);
-        if (DoubleConfirmButton("reset", " Reset", FontAwesomeIcon.Trash, Red, $"Reset \"{label}\"?",
+        if (DoubleConfirmButton("reset", " Reset", FontAwesomeIcon.Undo, Red, $"Reset \"{label}\"?",
                 $"Puts this character's \"{label}\" record back to 0, on both saved copies. It can't be got back."))
             reset();
         ImGui.EndDisabled();
@@ -2948,7 +3323,7 @@ public sealed class ConfigWindow : Window, IDisposable
             if (!active.UseDefaultTitles)
                 ImGui.TextColored(Yellow, $"Not in use right now: the template \"{active.Name}\" has its own temporary titles.");
             changed |= DrawTitles("defaultTitles", _config.Titles);
-            ImGui.TextDisabled("Strip templates use these titles unless they have their own (Strip Order Templates tab > Template Titles).");
+            ImGui.TextDisabled("Strip templates use these titles unless they have their own (Strip Templates tab > Template Titles).");
             ImGui.Spacing();
         }
 
@@ -2967,9 +3342,9 @@ public sealed class ConfigWindow : Window, IDisposable
         var rec     = _plugin.Controller.CurrentRecords;
         ImGui.PushID("permanent");
         ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("A title that stays while no temporary title is showing, with one of your lifetime gil records "
-          + "(Lifetime Stats tab > Lifetime Gil Records). Only one can show at a time, so ticking one unticks the others. "
-          + "{#} is the record: with commas while it fits Honorific's 32 characters, then without them, then short, such as 1.2M.");
+        ImGui.TextDisabled("A title that stays on while no temporary title is showing, with one of your lifetime records "
+          + "(Lifetime Stats tab). Only one can show at a time, so ticking one unticks the others. "
+          + "{#} is a placeholder for the numbers being displayed: with commas while the number fits Honorific's 32 characters limit, dynamically shortened to fit, such as 1.2M.");
         ImGui.PopTextWrapPos();
         if (!_plugin.Honorific.IsAvailable)
             ImGui.TextColored(Yellow, "Honorific not found: titles need the Honorific plugin.");
@@ -2979,13 +3354,13 @@ public sealed class ConfigWindow : Window, IDisposable
         {
             ImGui.PushID(kind.ToString());
             var show = p.Showing == kind;
-            if (ImGui.Checkbox($"Display my lifetime {RecordName(kind)}", ref show))
+            if (ImGui.Checkbox($"Display my lifetime {RecordName(kind).ToLowerInvariant()}", ref show))
             {
                 p.Showing = show ? kind : null;
                 changed   = true;
             }
 
-            Help($"Shows this record as your title (now {GilText(rec[kind])} gil). Ticking it unticks the others.");
+            Help($"Shows this record as your title (now {(kind.IsGil() ? $"{GilText(rec[kind])} gil" : rec[kind].ToString("N0"))}). Ticking it unticks the others.");
             ImGui.Indent();
             var (on, text) = p.Custom(kind);
             var def        = PermanentTitleSettings.DefaultText(kind);
@@ -3011,7 +3386,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("Show Title");
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(120 * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(ComboWidth(Enum.GetNames<TitlePosition>()));
         changed |= EnumCombo("##permPosition", p.Position, v => p.Position = v, v => v.ToString());
         Help("Above or below your character's name.");
 
@@ -3035,7 +3410,7 @@ public sealed class ConfigWindow : Window, IDisposable
         if (p.Glow == null)
             Tooltip("No glow: the game's own.");
         ImGui.SameLine();
-        if (ImGui.SmallButton("Reset Colors##perm"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, " Reset Colors##perm"))
         {
             p.Color = TitleStyle.DefaultTitleColor;
             p.Glow  = TitleStyle.DefaultTitleGlow;
@@ -3044,7 +3419,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         Tooltip("Back to #EC3576 for the color and #7F193D for the glow.");
         ImGui.SameLine();
-        if (ImGui.SmallButton("No Colors##perm"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Ban, " No Colors##perm"))
         {
             p.Color = null;
             p.Glow  = null;
@@ -3064,7 +3439,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.PushID(id);
         ImGui.PushTextWrapPos();
         ImGui.TextDisabled("Temporary Honorific titles that show your progress whenever damage, healing, emotes or gil take you closer to the "
-          + "next piece coming off or going back on. {#} is what's still needed: turns for emotes, HP for damage and healing, gil for pots.");
+          + "next piece coming off or going back on. {#} is a placeholder for the number being displayed: turns for emotes, HP for damage and healing, gil for pots.");
         ImGui.PopTextWrapPos();
         if (!_plugin.Honorific.IsAvailable)
             ImGui.TextColored(Yellow, "Honorific not found: titles need the Honorific plugin.");
@@ -3144,7 +3519,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("Show Title");
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(120 * scale);
+        ImGui.SetNextItemWidth(ComboWidth(Enum.GetNames<TitlePosition>()));
         changed |= EnumCombo("##titlePosition", style.Position, v => style.Position = v, v => v.ToString());
         Help("Above or below your character's name.");
 
@@ -3171,7 +3546,7 @@ public sealed class ConfigWindow : Window, IDisposable
             Tooltip("No glow: the game's own.");
 
         ImGui.SameLine();
-        if (ImGui.SmallButton("Reset Colors"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, " Reset Colors"))
         {
             style.Color = TitleStyle.DefaultTitleColor;
             style.Glow  = TitleStyle.DefaultTitleGlow;
@@ -3181,7 +3556,7 @@ public sealed class ConfigWindow : Window, IDisposable
         Tooltip("Back to #EC3576 for the color and #7F193D for the glow.");
 
         ImGui.SameLine();
-        if (ImGui.SmallButton("No Colors"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Ban, " No Colors"))
         {
             style.Color = null;
             style.Glow  = null;
@@ -3199,7 +3574,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
         ImGui.SameLine();
         ImGui.BeginDisabled(!style.CustomDuration);
-        ImGui.SetNextItemWidth(100 * scale);
+        ImGui.SetNextItemWidth(ImGui.CalcTextSize("999").X + 2 * ImGui.GetStyle().FramePadding.X + 2 * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X));
         var seconds = style.SecondsInUse;
         if (ImGui.InputInt("seconds##titleSeconds", ref seconds, 1, 5))
         {
@@ -3353,7 +3728,7 @@ public sealed class ConfigWindow : Window, IDisposable
     /// A button that asks first, like the Reset to Default buttons: clicking it opens a confirmation, and this returns true only once
     /// the confirm button there is clicked. With an icon, the button looks like the stage Remove / Add Stage buttons.
     /// </summary>
-    private static bool ConfirmButton(string id, string label, FontAwesomeIcon? icon, Vector4? color, string question, string whatChanges)
+    internal static bool ConfirmButton(string id, string label, FontAwesomeIcon? icon, Vector4? color, string question, string whatChanges)
     {
         var popup = $"{question}###{id}Confirm";
         if (color is { } c)
@@ -3522,7 +3897,7 @@ public sealed class ConfigWindow : Window, IDisposable
          + $"so a big trade can {several}. Full Outfit: when it's full, {full}.\n"
          + $"{when} The gil in them is saved, so it's still there after a restart.";
 
-    /// <summary> A gil threshold table with its pots and buttons: the Thresholds tab's, or a template's own. </summary>
+    /// <summary> A gil threshold table with its pots and buttons: the Triggers tab's, or a template's own. </summary>
     private bool DrawGilThresholds(string id, GilThresholdSet set)
     {
         var changed = false;
@@ -3531,10 +3906,13 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.PushID(id);
 
         ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("Gil you receive from or pay to other players in a trade. Nothing else counts: shops, quests, the market board and "
-          + "retainers never do. If both of you put gil in a trade, only the difference counts.");
+        ImGui.TextDisabled("Gil you receive from or pay to other players in a trade can trigger stripping or redressing. Nothing else counts: shops, quests, the market board and "
+          + "retainers never do. If both of you put gil in a trade, only the net difference counts.");
         ImGui.PopTextWrapPos();
         ImGui.Spacing();
+
+        changed |= DrawSectionConsent("gil", set.Consent, "trades", () => set.Entries.Count,
+            (_, n) => set.Entries.ForEach(e => e.PolicyId = n));
 
         ImGui.TextColored(LightBlue, "Strip Pots");
         Help(PotsHelp("strip", "Strip", "one piece comes off", "take off several pieces", "everything comes off",
@@ -3569,7 +3947,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.PopStyleColor();
         if (add)
         {
-            set.Entries.Add(new GilThreshold());
+            set.Entries.Add(new GilThreshold { PolicyId = set.Consent.PolicyId });
             changed = true;
         }
 
@@ -3585,7 +3963,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.EndDisabled();
         Tooltip("Remove every entry from this gil table. Asks first.");
 
-        if (set.Entries.Count > 0 && ImGui.BeginTable("##gilTable", 10, ImGuiTableFlags.SizingFixedFit))
+        if (set.Entries.Count > 0 && ImGui.BeginTable("##gilTable", 11, ImGuiTableFlags.SizingFixedFit))
         {
             ImGui.TableNextRow();
             ImGui.TableNextColumn();
@@ -3609,6 +3987,10 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Pieces");
             Help($"0 to {GilThreshold.MaxPieces}. Only used with Exactly.");
+            ImGui.TableNextColumn();
+            ImGui.TextDisabled("Consent");
+            Help("The consent policy that decides whose trades count for this entry (Consent tab).\n"
+              + "Only used while \"Enforce consent policies\" is ticked above.");
             ImGui.TableNextColumn();
             ImGui.TableNextColumn();
 
@@ -3689,10 +4071,16 @@ public sealed class ConfigWindow : Window, IDisposable
                 ImGui.EndDisabled();
 
                 ImGui.TableNextColumn();
+                ImGui.BeginDisabled(!set.Consent.Enforce);
+                changed |= PolicyCombo("##policy", e.PolicyId, v => e.PolicyId = v, PolicyComboWidth);
+                ImGui.EndDisabled();
+
+                ImGui.TableNextColumn();
                 ImGui.PushStyleColor(ImGuiCol.Text, Red);
-                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Trash, " Remove##removeGil"))
+                if (ImGuiComponents.IconButton("##removeGil", FontAwesomeIcon.Trash))
                     remove = i;
                 ImGui.PopStyleColor();
+                Tooltip("Remove this entry.");
 
                 ImGui.TableNextColumn();
                 var conflicts = set.Conflicts(e).ToList();
@@ -3741,11 +4129,45 @@ public sealed class ConfigWindow : Window, IDisposable
 
     // ------------------------------------------------------------------ content types
 
+    /// <summary> The Content & Jobs tab (0.4.0): the old Content Types and Job Types tabs, each a section with its own Reset to Default. </summary>
+    private void DrawMultipliers()
+    {
+        if (ImGui.CollapsingHeader("Content Types###mContent", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            DrawContent();
+            ImGui.Spacing();
+            if (ConfirmButton("contentReset", " Reset to Default", FontAwesomeIcon.Undo, null, "Reset content types to default?",
+                    "Every content type will be ticked again, with every multiplier at x1. Job types and your strip templates are not changed."))
+            {
+                _config.ResetContentTypes();
+                _config.Save();
+            }
+
+            Tooltip("Put the content types back to their defaults. Asks first.\nThe job types below are not changed.");
+            ImGui.Spacing();
+        }
+
+        if (ImGui.CollapsingHeader("Job Types###mJobs", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            DrawJobs();
+            ImGui.Spacing();
+            if (ConfirmButton("jobsReset", " Reset to Default", FontAwesomeIcon.Undo, null, "Reset job types to default?",
+                    "Every job will be ticked again, with every multiplier at x1. Content types and your strip templates are not changed."))
+            {
+                _config.ResetJobs();
+                _config.Save();
+            }
+
+            Tooltip("Put the job types back to their defaults. Asks first.\nThe content types above are not changed.");
+            ImGui.Spacing();
+        }
+    }
+
     private void DrawContent()
     {
         ImGui.TextWrapped("Damage only counts in the content types ticked here (and only while you are in combat).");
         ImGui.TextWrapped("The multiplier scales the damage threshold there: x2 needs twice the damage per piece, x0.5 half. "
-          + "Templates can ignore it (Strip Order Templates tab > Template Settings).");
+          + "Templates can ignore it (Strip Templates tab > Template Settings).");
         ImGui.Spacing();
         var changed = false;
         var sliderX = 230 * ImGuiHelpers.GlobalScale;
@@ -3782,7 +4204,7 @@ public sealed class ConfigWindow : Window, IDisposable
         ImGui.TextWrapped("Damage only counts while you play a job ticked here. Crafters and gatherers always count, with x1. "
           + "Base classes use their job's settings (for example Gladiator uses Paladin's, and Arcanist uses Summoner's).");
         ImGui.TextWrapped("The multiplier scales the damage threshold for that job, for example x3 for tanks, who take far more "
-          + "damage. Templates can ignore it (Strip Order Templates tab > Template Settings).");
+          + "damage. Templates can ignore it (Strip Templates tab > Template Settings).");
         ImGui.Spacing();
         var changed = false;
         var sliderX = 230 * ImGuiHelpers.GlobalScale;
@@ -3909,7 +4331,7 @@ public sealed class ConfigWindow : Window, IDisposable
         var changed = false;
         changed |= EnumCombo("Sequencing", _config.Sequencing, v => _config.Sequencing = v, SequencingName);
         changed |= EnumCombo("Strip target", _config.StripTarget, v => _config.StripTarget = v, StripTargetName);
-        ImGui.TextDisabled("Strip templates use these settings unless they have their own (Strip Order Templates tab > Template Settings).");
+        ImGui.TextDisabled("Strip templates use these settings unless they have their own (Strip Templates tab > Template Settings).");
 
         var keep = _config.KeepStripped;
         if (ImGui.Checkbox("Keep me stripped if something re-dresses me", ref keep))
@@ -3930,7 +4352,7 @@ public sealed class ConfigWindow : Window, IDisposable
                 _plugin.Automation.Reevaluate();
         }
 
-        Help("Uses the Glamourer automation links set on each template (Strip Order Templates tab). Turn it off to only ever switch templates by hand.");
+        Help("Uses the Glamourer automation links set on each template (Strip Templates tab). Turn it off to only ever switch templates by hand.");
 
         var detect = _config.OutfitChangeDetection;
         if (ImGui.Checkbox("Detect outfit changes mid-session (re-baseline)", ref detect))
@@ -3992,7 +4414,7 @@ public sealed class ConfigWindow : Window, IDisposable
 
     // ------------------------------------------------------------------ helpers
 
-    /// <summary> The threshold fields, shared by the Thresholds tab and each template's own thresholds. </summary>
+    /// <summary> The threshold fields, shared by the Triggers tab and each template's own thresholds. </summary>
     private static bool DrawThresholdEditor(ref ThresholdSettings v)
     {
         var changed = false;
@@ -4084,6 +4506,20 @@ public sealed class ConfigWindow : Window, IDisposable
         }
 
         return changed;
+    }
+
+    private static bool MethodToggle(string label, bool value, Action<bool> set, string help)
+    {
+        var v = value;
+        if (!ImGui.Checkbox(label, ref v))
+        {
+            Tooltip(help);
+            return false;
+        }
+
+        set(v);
+        Tooltip(help);
+        return true;
     }
 
     private static void Tooltip(string text)

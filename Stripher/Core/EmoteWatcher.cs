@@ -11,7 +11,7 @@ namespace Stripher.Core;
 /// the PatMe plugin counts /pet and /dote (MgAl2O4/PatMeDalamud, plugin/EmoteReaderHooks.cs). The game calls it for every emote
 /// done by a player loaded near you, with the emote and its target; only those targeting you are passed on.
 /// If a game update moves the function, the hook fails to install and <see cref="Available"/> is false: emote thresholds then do
-/// nothing, and the Thresholds tab says so. Everything else keeps working.
+/// nothing, and the Triggers tab says so. Everything else keeps working.
 /// </summary>
 public sealed class EmoteWatcher : IDisposable
 {

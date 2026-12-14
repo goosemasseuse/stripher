@@ -1,0 +1,874 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+
+namespace Stripher.Core;
+
+/// <summary> Something that happened to your outfit, for reactions (0.4.0). </summary>
+public enum StripEvent
+{
+    PieceOff,
+    PieceOn,
+    FullyStripped,
+    FullyRedressed,
+    StepTaken,
+    StepUndone,
+}
+
+/// <summary> What caused a strip event (0.4.0), so reactions can be turned off per source. Saved by number, so never reorder these. </summary>
+public enum ReactionSource
+{
+    Damage,
+    Healing,
+    Emotes,
+    Gil,
+    Death,
+    Deathstrip,
+    Roulette,
+    Performance,
+    Other,
+}
+
+/// <summary> What Stripher is doing, for the status line, the quick stats window and the server info bar (0.4.0). </summary>
+public enum StripStatus
+{
+    Armed,
+    Stripping,
+    FullyStripped,
+    Performing,
+    Gambling,
+    PerformingAndGambling,
+    Previewing,
+    Disabled,
+    Disarmed,
+}
+
+/// <summary> 0.4.0: consent checks, lifetime stats and the session recap, events for reactions, Performance Mode, Gambling Mode and Strip Preview. </summary>
+public sealed partial class StripController
+{
+    /// <summary> The status to show, most important first: PANIC, off, preview, a running mode, then the session. </summary>
+    public StripStatus Status
+        => _config.Panicked ? StripStatus.Disarmed
+         : !_config.Enabled ? StripStatus.Disabled
+         : Previewing ? StripStatus.Previewing
+         : PerformanceActive && GamblingActive ? StripStatus.PerformingAndGambling
+         : PerformanceActive ? StripStatus.Performing
+         : GamblingActive ? StripStatus.Gambling
+         : IsFullyStripped ? StripStatus.FullyStripped
+         : SessionActive ? StripStatus.Stripping
+         : StripStatus.Armed;
+
+    // ---------------------------------------------------------------- consent
+
+    /// <summary> Set by the plugin. Null: nothing is checked. </summary>
+    public ConsentEvaluator? Consent { get; set; }
+
+    private DateTime _damageVerdictAt = DateTime.MinValue;
+    private bool     _damageVerdict   = true;
+    private DateTime _damageBlockedSaidAt = DateTime.MinValue;
+
+    /// <summary> Whether a section's policy lets this player's action through. Says why not in chat when that's ticked. </summary>
+    /// <summary> Shows a Dalamud notification (set by the plugin). Used when a policy blocks something and that's turned on. </summary>
+    public Action<string>? ShowBlockedNotification { get; set; }
+
+    private void SayBlocked(string text)
+    {
+        if (_config.ConsentChatFeedback)
+            Print(text);
+        if (_config.ConsentNotify)
+            ShowBlockedNotification?.Invoke(text);
+    }
+
+    private bool ConsentAllows(ConsentSettings section, Guid policyId, IPlayerCharacter? who, string what)
+    {
+        if (!section.Enforce || Consent == null)
+            return true;
+
+        var policy = _config.Policy(policyId);
+        var v      = Consent.Allows(policy, who);
+        if (!v.Allowed)
+        {
+            _log.Information($"Consent: blocked {what} from {who?.Name.TextValue ?? "an unknown player"} ({v.Why}).");
+            SayBlocked($"Blocked: {what} from {who?.Name.TextValue ?? "an unknown player"} ({v.Why}).");
+        }
+
+        return v.Allowed;
+    }
+
+    /// <summary> Whether damage may strip you now (the damage section's policy, judged by who is around). Checked at most once a second. </summary>
+    private bool DamageAllowed()
+    {
+        var section = _config.DamageConsentFor(_session?.Template ?? _config.ActiveTemplate);
+        if (!section.Enforce || Consent == null)
+            return true;
+
+        var now = DateTime.UtcNow;
+        if ((now - _damageVerdictAt).TotalSeconds < 1)
+            return _damageVerdict;
+
+        _damageVerdictAt = now;
+        var v = Consent.AllowsDamage(_config.Policy(section.PolicyId));
+        _damageVerdict = v.Allowed;
+        if (!v.Allowed && (now - _damageBlockedSaidAt).TotalSeconds >= 60)
+        {
+            _damageBlockedSaidAt = now;
+            _log.Information($"Consent: damage doesn't strip right now ({v.Why}).");
+            SayBlocked($"Blocked: damage doesn't strip you right now ({v.Why}).");
+        }
+
+        return v.Allowed;
+    }
+
+    /// <summary> Whether any policy in use counts only synced players for damage, so the synced player check must run. </summary>
+    public bool NeedsSyncedPlayers()
+        => _config.ConsentPolicies.Any(p => p.Audience == ConsentAudience.Synced)
+         && (_config.DamageConsent.Enforce || _config.Templates.Any(t => t.DamageConsent.Enforce));
+
+    // ---------------------------------------------------------------- events, lifetime stats and the session recap
+
+    /// <summary> A piece came off or went back on, or you're fully stripped or redressed. The slot is set for pieces. Not raised in a preview. </summary>
+    public event Action<StripEvent, ManagedSlot?>? Happened;
+
+    /// <summary> What last queued a strip or redress step, or redressed you: the source of the events that follow. </summary>
+    public ReactionSource Cause { get; private set; } = ReactionSource.Other;
+
+    private sealed class Recap
+    {
+        public DateTime LastEvent = DateTime.UtcNow;
+        public int PiecesOff;
+        public int FullStrips;
+        public int Deaths;
+        public int Emotes;
+        public readonly Dictionary<string, int> Emoters = new();
+        public long GilReceived;
+        public long GilPaid;
+    }
+
+    private Recap? _recap;
+
+    /// <summary> The last session's recap text (Lifetime Stats tab). </summary>
+    public string? LastRecap { get; private set; }
+
+    /// <summary> The recap in progress, started anew if the last one is old and no session is running. </summary>
+    private Recap CurrentRecap
+    {
+        get
+        {
+            if (_recap != null && _session == null && (DateTime.UtcNow - _recap.LastEvent).TotalMinutes >= 30)
+                _recap = null;
+            _recap ??= new Recap();
+            _recap.LastEvent = DateTime.UtcNow;
+            return _recap;
+        }
+    }
+
+    /// <summary> When Stripher last changed your appearance (Glamourer or Penumbra), so reactions can wait for the redraw. </summary>
+    public DateTime LastWriteAt { get; private set; } = DateTime.MinValue;
+
+    /// <summary> True while a full strip runs every step at once: single pieces and steps fire no reactions then, only "fully stripped". </summary>
+    private bool _bursting;
+
+    private void Raise(StripEvent e, ManagedSlot? slot = null)
+    {
+        if (_previewing || _bursting && e is StripEvent.PieceOff or StripEvent.StepTaken)
+            return;
+
+        try
+        {
+            Happened?.Invoke(e, slot);
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, $"Handling {e} failed.");
+        }
+    }
+
+    private void CountRecord(RecordKind kind)
+    {
+        if (CharacterKey is { } key)
+            Records?.Count(key, kind);
+    }
+
+    private void NotePieceOff(ManagedSlot slot)
+    {
+        if (_previewing)
+            return;
+
+        CurrentRecap.PiecesOff++;
+        CountRecord(RecordKind.PiecesStripped);
+        Raise(StripEvent.PieceOff, slot);
+    }
+
+    private void NoteFullyStripped()
+    {
+        if (_previewing)
+            return;
+
+        CurrentRecap.FullStrips++;
+        CountRecord(RecordKind.TimesFullyStripped);
+        Raise(StripEvent.FullyStripped);
+    }
+
+    private void NotePiecesOn(Session s, IEnumerable<ManagedSlot> slots)
+    {
+        Raise(StripEvent.StepUndone);
+        foreach (var slot in slots)
+            Raise(StripEvent.PieceOn, slot);
+        if (s.History.Count == 0)
+            Raise(StripEvent.FullyRedressed);
+    }
+
+    private void NoteEmote(uint emoteId, IPlayerCharacter from)
+    {
+        if (_previewing)
+            return;
+
+        var r = CurrentRecap;
+        r.Emotes++;
+        var name = from.Name.TextValue;
+        r.Emoters[name] = r.Emoters.GetValueOrDefault(name) + 1;
+        if (CharacterKey is { } key)
+            Records?.CountEmote(key, emoteId);
+    }
+
+    private void NoteGil(long delta)
+    {
+        if (_previewing)
+            return;
+
+        if (delta > 0)
+            CurrentRecap.GilReceived += delta;
+        else
+            CurrentRecap.GilPaid -= delta;
+    }
+
+    private void NoteDeath()
+    {
+        if (_session == null || _previewing)
+            return;
+
+        CurrentRecap.Deaths++;
+        CountRecord(RecordKind.DeathsWhileStripping);
+    }
+
+    /// <summary> A session ended (Redress): fully redressed, and the recap in chat. </summary>
+    private void NoteSessionEnded(Session s)
+    {
+        if (_previewing)
+        {
+            _previewing = false;
+            _previewAutoEvery = null;
+            return;
+        }
+
+        if (s.StepsTaken > 0)
+            Raise(StripEvent.FullyRedressed);
+
+        var r = _recap;
+        _recap = null;
+        if (r == null || r.PiecesOff == 0)
+            return;
+
+        LastRecap = RecapText(r, DateTime.UtcNow - s.StartedAt);
+        if (_config.SessionRecap)
+            Print(LastRecap);
+    }
+
+    private static string RecapText(Recap r, TimeSpan length)
+    {
+        var inv   = CultureInfo.InvariantCulture;
+        var parts = new List<string>
+        {
+            $"You lost {(r.PiecesOff == 1 ? "1 piece" : $"{r.PiecesOff} pieces")} over {Duration(length)}",
+        };
+        if (r.FullStrips > 0)
+            parts.Add(r.FullStrips == 1 ? "fully stripped once" : $"fully stripped {r.FullStrips} times");
+        if (r.Deaths > 0)
+            parts.Add(r.Deaths == 1 ? "died once" : $"died {r.Deaths} times");
+        if (r.Emoters.Count > 0)
+        {
+            var top = r.Emoters.OrderByDescending(kv => kv.Value).First();
+            parts.Add($"{r.Emotes.ToString("N0", inv)} emotes, top emoter: {top.Key} ({top.Value})");
+        }
+
+        if (r.GilReceived > 0)
+            parts.Add($"received {r.GilReceived.ToString("N0", inv)} gil");
+        if (r.GilPaid > 0)
+            parts.Add($"paid {r.GilPaid.ToString("N0", inv)} gil");
+        return "Session recap: " + string.Join("; ", parts) + ".";
+    }
+
+    private static string Duration(TimeSpan t)
+        => t.TotalHours >= 1 ? $"{(int)t.TotalHours}h{t.Minutes:00}m"
+         : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes}m{t.Seconds:00}s"
+         : $"{Math.Max(1, (int)t.TotalSeconds)}s";
+
+    // ---------------------------------------------------------------- Performance Mode and Gambling Mode
+
+    /// <summary> How Performance Mode is running (with your dances, or on the no-emote timer), or null. Not saved. </summary>
+    public PerformanceStyle? Performing { get; private set; }
+
+    /// <summary> Whether Performance Mode is running. </summary>
+    public bool PerformanceActive
+        => Performing != null;
+
+    /// <summary> The Gambling Mode game that's running, or null. Not saved: it always starts stopped. </summary>
+    public GamblingGame? Game { get; private set; }
+
+    /// <summary> Whether Gambling Mode is running. </summary>
+    public bool GamblingActive
+        => Game != null;
+
+    private DateTime _nextPerformanceStep;
+
+    private StripTemplate TemplateInUse
+        => _session is { } s && !_previewing ? s.Template : _config.ActiveTemplate;
+
+    /// <summary> The Performance Mode settings in use: the template's own, or the Modes tab's. </summary>
+    public PerformanceSettings PerformanceInUse
+        => _config.PerformanceFor(TemplateInUse);
+
+    /// <summary> The Gambling Mode settings in use: the template's own, or the Modes tab's. </summary>
+    public GamblingSettings GamblingInUse
+        => _config.GamblingFor(TemplateInUse);
+
+    /// <summary> Seconds until the timer takes the next piece off, while Performance Mode runs. </summary>
+    public double? PerformanceNextIn
+        => PerformanceActive && _perfTiming != null ? Math.Max(0, (_nextPerformanceStep - DateTime.UtcNow).TotalSeconds) : null;
+
+    /// <summary> Whether every piece is off in the running session (not a preview). </summary>
+    public bool IsFullyStripped
+        => !_previewing && _session is { Complete: true, PendingUndos: 0 };
+
+    /// <summary> Why a mode can't start now, or null if it can. </summary>
+    private string? ModeBlocked(string name, bool enabled)
+        => !enabled ? $"{name} is turned off (Settings tab > General > Enabled Strip Methods)."
+         : !_config.Enabled || _config.Panicked ? $"Stripher is disabled or in PANIC mode, so {name} can't start."
+         : _previewing ? "End the strip preview first."
+         : IsFullyStripped ? $"You're already fully stripped, so {name} has nothing to take off."
+         : null;
+
+    /// <summary> Why Performance Mode (or Gambling Mode) can't start now, or null if it can. </summary>
+    public string? ModeBlockedText(bool performance)
+        => performance ? ModeBlocked("Performance Mode", _config.PerformanceEnabled) : ModeBlocked("Gambling Mode", _config.GamblingEnabled);
+
+    public bool CanStartPerformance
+        => ModeBlocked("Performance Mode", _config.PerformanceEnabled) == null;
+
+    public bool CanStartGambling
+        => ModeBlocked("Gambling Mode", _config.GamblingEnabled) == null;
+
+    /// <summary> Why this game has nothing to play with the settings in use, or null if it can start. </summary>
+    public string? GameBlockedText(GamblingGame game)
+    {
+        var g = GamblingInUse;
+        return game == GamblingGame.Deathstrip
+            ? g.Deathstrip.Enabled ? null : "Deathstrip is turned off (Modes tab > Gambling Mode > Deathstrip)."
+            : g.RulesEnabled && g.Rules.Any(r => r.Enabled) ? null : "Strip Roulette has no rules on (Modes tab > Gambling Mode > Strip Roulette).";
+    }
+
+    /// <summary> Why this way of performing has nothing to go on with the settings in use, or null if it can start. </summary>
+    public string? StyleBlockedText(PerformanceStyle style)
+    {
+        var p = PerformanceInUse;
+        return style == PerformanceStyle.NoEmote
+            ? p.NoEmoteEnabled ? null : "The No emote timer is turned off (Modes tab > Performance Mode)."
+            : p.HasDances ? null : "No dances are set up: add one with Add Dance (Modes tab > Performance Mode).";
+    }
+
+    /// <summary> The ways to perform that can start now, With Emote first. </summary>
+    public List<PerformanceStyle> AvailableStyles
+        => PerformanceStyleExtensions.InOrder.Where(s => StyleBlockedText(s) == null).ToList();
+
+    public void StartPerformance(PerformanceStyle style = PerformanceStyle.Emote)
+    {
+        if (PerformanceActive)
+            return;
+
+        if ((ModeBlocked("Performance Mode", _config.PerformanceEnabled) ?? StyleBlockedText(style)) is { } why)
+        {
+            Print(why);
+            return;
+        }
+
+        Performing = style;
+        _perfKey   = UnknownKey;
+        Print(style == PerformanceStyle.Emote
+            ? "Performance Mode started with your dances. /stripher perform stops it."
+            : "Performance Mode started on the No emote timer. /stripher timer stops it.");
+        if (_objects.LocalPlayer is { } player)
+            ResolvePerformance(CurrentEmote(player));
+    }
+
+    public void StopPerformance(string? reason = null)
+    {
+        if (!PerformanceActive)
+            return;
+
+        Performing = null;
+        Print(reason == null ? "Performance Mode stopped." : $"Performance Mode stopped: {reason}.");
+    }
+
+    /// <summary> Stops Performance Mode if it runs (either way); otherwise starts it this way. </summary>
+    public void TogglePerformance(PerformanceStyle style = PerformanceStyle.Emote)
+    {
+        if (PerformanceActive)
+            StopPerformance();
+        else
+            StartPerformance(style);
+    }
+
+    /// <summary> Starts one Gambling Mode game (0.4.0: one at a time, so Deathstrip rolls never trigger Strip Roulette rules). </summary>
+    public void StartGambling(GamblingGame game)
+    {
+        if (GamblingActive)
+            return;
+
+        if ((ModeBlocked("Gambling Mode", _config.GamblingEnabled) ?? GameBlockedText(game)) is { } why)
+        {
+            Print(why);
+            return;
+        }
+
+        if (_config.LastGamblingGame != game)
+        {
+            _config.LastGamblingGame = game;
+            _config.Save();
+        }
+
+        Game        = game;
+        _deathMax   = null;
+        _deathArmed = false;
+        var g = GamblingInUse;
+        if (game == GamblingGame.Deathstrip)
+        {
+            Print(g.Deathstrip.AutoStart
+                ? "Deathstrip started: a plain /random from you or your target starts a game. /stripher gamble stops it."
+                : "Deathstrip started: start each game from the Modes tab. /stripher gamble stops it.");
+        }
+        else
+        {
+            var rules = g.Rules.Count(r => r.Enabled);
+            Print($"Strip Roulette started with {rules} rule{(rules == 1 ? "" : "s")}. /stripher gamble stops it.");
+        }
+    }
+
+    /// <summary> Stops this game if it's the one running; otherwise stops the other one and starts this one. </summary>
+    public void ToggleGame(GamblingGame game)
+    {
+        if (Game == game)
+        {
+            StopGambling();
+            return;
+        }
+
+        StopGambling();
+        StartGambling(game);
+    }
+
+    /// <summary> Starts the last game picked. </summary>
+    public void StartGambling()
+        => StartGambling(_config.LastGamblingGame);
+
+    public void StopGambling(string? reason = null)
+    {
+        if (!GamblingActive)
+            return;
+
+        var name = Game!.Value.Name();
+        Game        = null;
+        _deathMax   = null;
+        _deathArmed = false;
+        Print(reason == null ? $"{name} stopped." : $"{name} stopped: {reason}.");
+    }
+
+    public void ToggleGambling()
+    {
+        if (GamblingActive)
+            StopGambling();
+        else
+            StartGambling();
+    }
+
+    private void ScheduleNextPerformanceStep(PerformanceTiming p)
+    {
+        var jitter = p.JitterSeconds > 0 ? _random.Next(-p.JitterSeconds, p.JitterSeconds + 1) : 0;
+        _nextPerformanceStep = DateTime.UtcNow.AddSeconds(Math.Max(PerformanceTiming.MinIntervalSeconds, p.IntervalSeconds + jitter));
+    }
+
+    /// <summary> Seconds a dance keeps its timing after a piece came off, since the redraw can stop the emote. </summary>
+    private const double DanceGraceSeconds = 10;
+
+    private const uint PausedKey  = uint.MaxValue;
+    private const uint UnknownKey = uint.MaxValue - 1;
+
+    /// <summary> Which timing Performance Mode follows: a dance's emote id, 0 for no emote, or <see cref="PausedKey"/>. </summary>
+    private uint _perfKey = UnknownKey;
+
+    private PerformanceTiming? _perfTiming;
+    private uint _lastSeenEmote;
+
+    /// <summary> What Performance Mode follows right now, for the Modes tab: a dance's name, "no emote", or null while paused. </summary>
+    public string? PerformanceFollowing
+        => !PerformanceActive ? null
+         : _perfKey == PausedKey ? null
+         : _perfKey == 0 ? "no emote"
+         : Emotes?.Get(_perfKey)?.Name ?? $"emote {_perfKey}";
+
+    /// <summary> Whether Performance Mode runs but waits for a listed dance. </summary>
+    public bool PerformanceWaiting
+        => PerformanceActive && _perfKey == PausedKey;
+
+    /// <summary> The emote you're doing now (0 for none): looping emotes such as dances, or one playing right now. </summary>
+    private static unsafe uint CurrentEmote(IPlayerCharacter player)
+    {
+        var ch = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
+        if (ch == null)
+            return 0;
+
+        var ec = &ch->EmoteController;
+        return ec->EmoteId != 0 && (ec->IsInEmoteLoop() || ec->IsEmoting()) ? ec->EmoteId : 0u;
+    }
+
+    /// <summary> Follows the timing for <paramref name="emote"/>, announcing a change. </summary>
+    private void ResolvePerformance(uint emote)
+    {
+        // Right after a piece comes off, the redraw may have stopped the dance: keep its timing for a moment so you can dance on.
+        if (emote == 0 && _perfKey is not (0 or PausedKey or UnknownKey) && (DateTime.UtcNow - LastWriteAt).TotalSeconds < DanceGraceSeconds)
+            emote = _perfKey;
+
+        var timing = PerformanceInUse.TimingFor(emote, Performing ?? PerformanceStyle.Emote);
+        var key    = timing switch { DanceEntry d => d.EmoteId, null => PausedKey, _ => 0u };
+        if (key == _perfKey && ReferenceEquals(timing, _perfTiming))
+            return;
+
+        var first = _perfKey == UnknownKey;
+        _perfKey    = key;
+        _perfTiming = timing;
+        if (timing == null)
+        {
+            if (_config.ChatFeedback || first)
+                Print("Performance Mode: waiting for one of your dances (Modes tab > Performance Mode).");
+            return;
+        }
+
+        ScheduleNextPerformanceStep(timing);
+        if (_config.ChatFeedback || first)
+            Print(key == 0
+                ? $"Performance Mode: a piece {timing.TimingText()}."
+                : $"Performance Mode: dancing {Emotes?.Get(key)?.Name ?? "a dance"}, a piece {timing.TimingText()}.");
+    }
+
+    /// <summary> A dance set to start Performance Mode starts it. </summary>
+    private void CheckDanceAutoStart(uint emote)
+    {
+        if (PerformanceActive || emote == 0 || !_config.PerformanceEnabled)
+            return;
+
+        if (PerformanceInUse.Dances.Any(d => d.Enabled && d.AutoStart && d.EmoteId == emote) && CanStartPerformance)
+            StartPerformance(PerformanceStyle.Emote);
+    }
+
+    private void TickModes(IPlayerCharacter player)
+    {
+        var emote = CurrentEmote(player);
+        if (emote != _lastSeenEmote)
+        {
+            _lastSeenEmote = emote;
+            CheckDanceAutoStart(emote);
+        }
+
+        if (!PerformanceActive && !GamblingActive)
+            return;
+
+        if (!_config.Enabled || _config.Panicked)
+        {
+            StopPerformance("Stripher was disabled");
+            StopGambling("Stripher was disabled");
+            return;
+        }
+
+        if (!_config.PerformanceEnabled)
+            StopPerformance("it was turned off");
+        if (!_config.GamblingEnabled)
+            StopGambling("it was turned off");
+
+        if (FullyStripped)
+        {
+            StopPerformance("fully stripped");
+            StopGambling("fully stripped");
+            return;
+        }
+
+        if (!PerformanceActive)
+            return;
+
+        ResolvePerformance(emote);
+        if (_perfTiming == null || Paused?.Invoke() == true || DateTime.UtcNow < _nextPerformanceStep)
+            return;
+
+        ScheduleNextPerformanceStep(_perfTiming);
+        Cause = ReactionSource.Performance;
+        QueueEmoteStep(player, _perfKey == 0 ? "Performance" : $"Performance ({Emotes?.Get(_perfKey)?.Name ?? "dance"})");
+    }
+
+    /// <summary> Your current target (set by the plugin), for Deathstrip's opponent. </summary>
+    public Func<Dalamud.Game.ClientState.Objects.Types.IGameObject?>? CurrentTarget { get; set; }
+
+    /// <summary> The running Deathstrip game's current limit (the next roll is out of this), or null when no game is running. </summary>
+    private int? _deathMax;
+
+    /// <summary> Without auto-start: the next plain /random from you or your target starts a game. </summary>
+    private bool _deathArmed;
+
+    private DateTime _deathLastRoll;
+
+    /// <summary> 0.4.0: your target rolled in a Deathstrip game and it's your turn (out of this number). </summary>
+    public event Action<int, DeathstripSettings>? DeathstripOpponentRolled;
+
+    /// <summary> 0.4.0: you rolled a 1 in a Deathstrip game and are about to strip. </summary>
+    public event Action<DeathstripSettings>? DeathstripLost;
+
+    /// <summary> The running Deathstrip game's limit, for the Modes tab. </summary>
+    public int? DeathstripLimit
+        => Game == GamblingGame.Deathstrip ? _deathMax : null;
+
+    public bool DeathstripArmed
+        => Game == GamblingGame.Deathstrip && _deathArmed;
+
+    /// <summary> Without auto-start: wait for the next plain /random from you or your target. </summary>
+    public void ArmDeathstrip()
+    {
+        if (Game != GamblingGame.Deathstrip)
+            return;
+
+        _deathArmed = true;
+        _deathMax   = null;
+        Print("Deathstrip: the next plain /random from you or your target starts the game.");
+    }
+
+    public void EndDeathstrip()
+    {
+        if (_deathMax == null && !_deathArmed)
+            return;
+
+        _deathMax   = null;
+        _deathArmed = false;
+        Print("Deathstrip: game ended.");
+    }
+
+    /// <summary> Strip or redress some pieces, or everything, for a dice game. </summary>
+    private void ApplyDiceOutcome(IPlayerCharacter player, bool redress, bool everything, int pieces, string what)
+    {
+        Cause = Game == GamblingGame.Deathstrip ? ReactionSource.Deathstrip : ReactionSource.Roulette;
+        if (!redress)
+        {
+            if (everything)
+                StripEverything(player, what);
+            else if (pieces > 1)
+                QueueGilSteps(player, pieces, what, []);
+            else
+                QueueEmoteStep(player, what);
+            return;
+        }
+
+        if (everything)
+        {
+            if (_pending != null)
+                _pending.EmoteSteps = 0;
+            if (_session != null)
+                Redress($"{what}: full redress", silent: !_config.ChatFeedback);
+            else if (_config.ChatFeedback)
+                Print($"{what}: nothing is off to put back on.");
+            return;
+        }
+
+        RedressGilSteps(pieces, what, []);
+    }
+
+    /// <summary>
+    /// A /random roll (from <see cref="RollWatcher"/>) while Gambling Mode runs: first Deathstrip (rolls by you or your target that
+    /// belong to the game) or the first Strip Roulette rule that matches, depending on the game being played.
+    /// </summary>
+    public void OnRoll(int roll, int? max, bool mine, IPlayerCharacter? who)
+    {
+        if (!GamblingActive || _previewing || !_config.GamblingEnabled || !_config.Enabled || _config.Panicked || Paused?.Invoke() == true
+         || _objects.LocalPlayer is not { } player)
+            return;
+
+        var g    = GamblingInUse;
+        var name = mine ? "You" : who?.Name.TextValue ?? "Someone";
+        if (Game == GamblingGame.Deathstrip)
+        {
+            if (g.Deathstrip.Enabled)
+                OnDeathstripRoll(g, player, roll, max, mine, who, name);
+            return;
+        }
+
+        if (!g.RulesEnabled)
+            return;
+
+        foreach (var rule in g.Rules.Where(r => r.Enabled && r.Counts(mine) && r.Matches(roll)))
+        {
+            if (!mine && !ConsentAllows(g.RollConsent, rule.PolicyId, who, "a dice roll"))
+                return;
+
+            ApplyDiceOutcome(player, rule.Redress, rule.Everything, rule.Pieces, $"{name} rolled {roll}");
+            return;
+        }
+
+        if (_config.ChatFeedback && g.Rules.Any(r => r.Enabled && r.Counts(mine)))
+            Print($"{name} rolled {roll}: no Strip Roulette rule matches.");
+    }
+
+    /// <summary> Handles a roll that's part of a Deathstrip game (true), or leaves it to the roll rules (false). </summary>
+    private bool OnDeathstripRoll(GamblingSettings g, IPlayerCharacter player, int roll, int? max, bool mine, IPlayerCharacter? who, string name)
+    {
+        var d        = g.Deathstrip;
+        var target   = CurrentTarget?.Invoke();
+        var opponent = !mine && who != null && target != null && who.GameObjectId == target.GameObjectId;
+        if (!mine && !opponent)
+            return false;
+
+        // A game left alone for 10 minutes is over.
+        if (_deathMax != null && (DateTime.UtcNow - _deathLastRoll).TotalMinutes >= 10)
+            _deathMax = null;
+
+        var continues = _deathMax is { } limit && max == limit;
+        var starts    = !continues && max == null && (d.AutoStart || _deathArmed);
+        if (!continues && !starts)
+            return false;
+
+        if (starts && opponent && !ConsentAllows(g.RollConsent, g.RollConsent.PolicyId, who, "a Deathstrip game"))
+            return false;
+
+        _deathLastRoll = DateTime.UtcNow;
+        _deathArmed    = false;
+        if (roll > 1)
+        {
+            _deathMax = roll;
+            if (opponent)
+                DeathstripOpponentRolled?.Invoke(roll, d);
+            if (_config.ChatFeedback)
+                Print($"Deathstrip: {name} rolled {roll}{(starts ? " (new game)" : $" out of {max}")}. Next roll: /random {roll}.");
+            return true;
+        }
+
+        // A 1: whoever rolled it lost, and the game is over.
+        _deathMax = null;
+        if (!mine)
+        {
+            Print($"Deathstrip: {name} rolled a 1 and lost. You won!");
+            return true;
+        }
+
+        if (d.StripOnMyOne)
+        {
+            DeathstripLost?.Invoke(d);
+            ApplyDiceOutcome(player, false, d.Everything, d.Pieces, "Deathstrip: you rolled a 1 and lost");
+        }
+        else
+            Print("Deathstrip: you rolled a 1 and lost.");
+        return true;
+    }
+
+    // ---------------------------------------------------------------- Strip Preview
+
+    /// <summary> A strip preview (Strip Templates tab): a session that nothing but the preview buttons moves. </summary>
+    private bool _previewing;
+
+    private double?  _previewAutoEvery;
+    private DateTime _previewNextAuto;
+
+    public bool Previewing
+        => _previewing && _session != null;
+
+    public string? PreviewTemplateName
+        => Previewing ? _session!.Template.Name : null;
+
+    /// <summary> Pieces the preview has taken off so far, and whether everything is off. </summary>
+    public (int Steps, bool Complete) PreviewProgress
+        => Previewing ? (_session!.StepsTaken + _session.PendingSteps - _session.PendingUndos, _session.Complete) : (0, false);
+
+    public double? PreviewAutoEvery
+        => Previewing ? _previewAutoEvery : null;
+
+    /// <summary> Starts a preview of a template on your current outfit. Fails while a real session runs. </summary>
+    public bool StartPreview(StripTemplate template)
+    {
+        if (_session != null || _pending != null)
+        {
+            Print(_previewing ? "A preview is already running." : "A strip session is running; redress first to preview.");
+            return false;
+        }
+
+        StopPerformance("a strip preview started");
+        StopGambling("a strip preview started");
+        if (_objects.LocalPlayer is not { } player || !StartSession(player.ObjectIndex, player.MaxHp))
+            return false;
+
+        // StartSession took the active template; a preview uses the one chosen.
+        var baseline = _session!.Baseline;
+        _session     = null;
+        StartSessionWithBaseline(baseline, player.MaxHp, template);
+        _previewing       = true;
+        _previewAutoEvery = null;
+        Print($"Previewing \"{template.Name}\". Nothing else strips you until the preview ends; it doesn't count towards your stats.");
+        return true;
+    }
+
+    public void PreviewNext()
+    {
+        if (Previewing && !_session!.Complete && _session.PendingUndos == 0)
+            _session.PendingSteps++;
+        else if (Previewing && _session!.PendingUndos > 0)
+            _session.PendingUndos--;
+    }
+
+    public void PreviewBack()
+    {
+        if (!Previewing)
+            return;
+
+        var s = _session!;
+        if (s.PendingSteps > 0)
+            s.PendingSteps--;
+        else if (s.StepsTaken - s.PendingUndos > 0)
+            s.PendingUndos++;
+    }
+
+    /// <summary> Auto-play: one step every so many seconds, or null to stop. </summary>
+    public void PreviewAuto(double? seconds)
+    {
+        if (!Previewing)
+            return;
+
+        _previewAutoEvery = seconds;
+        _previewNextAuto  = DateTime.UtcNow.AddSeconds(seconds ?? 0);
+    }
+
+    public void EndPreview()
+    {
+        if (!Previewing)
+            return;
+
+        Redress("preview ended", silent: false);
+    }
+
+    private void TickPreview()
+    {
+        if (!Previewing || _previewAutoEvery is not { } every || DateTime.UtcNow < _previewNextAuto)
+            return;
+
+        if (_session!.Complete)
+        {
+            _previewAutoEvery = null;
+            return;
+        }
+
+        _previewNextAuto = DateTime.UtcNow.AddSeconds(every);
+        PreviewNext();
+    }
+}

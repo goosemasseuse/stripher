@@ -4,6 +4,7 @@ using Dalamud.Game.Gui.Dtr;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Dalamud.Plugin.Services;
+using Stripher.Core;
 
 namespace Stripher.Windows;
 
@@ -80,9 +81,9 @@ public sealed class ServerInfoBar : IDisposable
 
             _entry.Text    = text.Build();
             _entry.Tooltip = new SeString(new TextPayload(
-                string.Join("\n", tooltips) + "\n\nClick: redress. Right-click: PANIC Dress! (again: resume)\n"
-              + "Ctrl + click: Stripher window. Ctrl + right-click: quick stats window.\n"
-              + "Shift + click: strip templates. Shift + right-click: settings."));
+                string.Join("\n", tooltips) + "\n\nClick: redress \nRight-Click: PANIC Dress! (again: resume)\n"
+              + "CTRL + Click: Stripher window. \nCTRL + Right-Click: Quick Stats window.\n"
+              + "SHIFT + Click: Strip Templates tab. \nSHIFT + Right-Click: Settings tab."));
             _entry.Shown = true;
         }
         catch (Exception ex)
@@ -93,7 +94,7 @@ public sealed class ServerInfoBar : IDisposable
 
     /// <summary>
     /// Left click: redress. Right click: PANIC Dress!, or Resume when in panic mode. Ctrl + left: the Stripher window. Ctrl + right: the quick stats window.
-    /// Shift + left: the Stripher window on Strip Order Templates, with the template in use selected. Shift + right: on Settings.
+    /// Shift + left: the Stripher window on Strip Templates, with the template in use selected. Shift + right: on Settings.
     /// </summary>
     private void OnClick(DtrInteractionEvent ev)
     {
@@ -138,16 +139,27 @@ public sealed class ServerInfoBar : IDisposable
         {
             case StatKeys.Status:
             {
-                var (icon, text) = cfg.Panicked ? (cfg.DtrIconOff, "Disarmed")
-                    : !cfg.Enabled ? (cfg.DtrIconOff, "Disabled")
-                    : c.SessionActive ? (cfg.DtrIconStripping, "Stripping")
-                    : (cfg.DtrIconArmed, "Armed");
+                var (icon, text) = c.Status switch
+                {
+                    StripStatus.Disarmed              => (cfg.DtrIconOff, "Disarmed"),
+                    StripStatus.Disabled              => (cfg.DtrIconOff, "Disabled"),
+                    StripStatus.Previewing            => (cfg.DtrIconPreviewing, "Previewing"),
+                    StripStatus.PerformingAndGambling => (cfg.DtrIconPerforming, "Performing & Gambling"),
+                    StripStatus.Performing            => (cfg.DtrIconPerforming, "Performing"),
+                    StripStatus.Gambling              => (cfg.DtrIconGambling, "Gambling"),
+                    StripStatus.FullyStripped         => (cfg.DtrIconStripping, "Fully Stripped"),
+                    StripStatus.Stripping             => (cfg.DtrIconStripping, "Stripping"),
+                    _                                 => (cfg.DtrIconArmed, "Armed"),
+                };
                 return (icon, text, $"Status: {text}.");
             }
             case StatKeys.Template:
                 return (cfg.DtrIconTemplate, cfg.ActiveTemplate.Name, $"Template in use: {cfg.ActiveTemplate.Name}.");
             case StatKeys.Piece:
             {
+                if (cfg.DtrPieceCombatOnly && !Plugin.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.InCombat])
+                    return null;
+
                 var (shown, _) = ConfigWindow.DamagePerPiece(_plugin);
                 return (cfg.DtrIconPiece, shown, $"Damage per piece: {shown}.");
             }

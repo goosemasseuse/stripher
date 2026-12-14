@@ -13,30 +13,34 @@ namespace Stripher.Windows;
 /// </summary>
 public sealed class ChangelogWindow : Window
 {
-    public const string Version = "0.3.0";
+    public const string Version = "0.4.0";
 
     private static readonly (string Heading, string[] Lines)[] Sections =
     [
         ("New",
         [
-            "Strip for Money: Gil thresholds now let you trade gil with other players. Trades can strip or redress you, with cumulative Strip and Redress pots that save up leftover gil or build up small payments to culminate in strip actions (Thresholds tab).",
-            "Healing Options: getting healed can now redress you or slow down your stripping, with various other customizable toggles available.",
-            "Redress on Emotes: emotes can now be configured to either strip or redress you.",
-            "Quick Stats Window: a toggleable, resizeable and customizable pop out window you can keep open and handy for stat visibility and easy to reach Stripher actions (Settings tab > Interface).",
-            "Server Info Bar Stats: the Quick Stats Window built right into your status bar, actionable on clicks and click combos (Settings tab > Interface).",
-            "Titles Tab: titles can now appear for any kind of Stripher progress. Added strip and redress countdown titles for damage, healing, emote and gil based stripping and redressing as well as permanent titles that show your lifetime gil records (needs Honorific).",
-            "Lifetime Stats Tab: the gil you've earned and spent stripping and redressing, tracked for you per character, showable via titles.",
-            "Body (Mod): added an optional Body (Mod) item type to strip templates allowing you to change your body mod's Penumbra options as you strip. Allows for multiple entries per template.",
-            "New Item Slot and Options: added Facewear slot, and Visor stages for the Head slot.",
-            "New General Strip Option: Fully strip when you die.",
+            "Performance Mode: made for stripteases, started from the Perform button. Configure Emotes that can trigger or drive Performance stripping on their own timing or use the \"No Emote\" mode as a plain timer, stripping whilst doing whatever you want (Modes tab).",
+            "Gambling Mode: Introducing Deathstrip and Strip Roulette! Deathstrip is a deathroll against the player you're targeting where rolling a 1 strips you. It can optionally roll for you with a bit of flavour text. Strip Roulette strips or redresses you when rolls land on your pre-configred numbers or ranges (Modes tab).",
+            "Consent Policies: build consent policies that decide who can strip you, where (down to a data center, a world or a single house) and when, including when damage may strip you based on who is around or synced to you. Share policies on their own too. They're on for every trigger section, with a policy per emote and gil entry.",
+            "Reactions Tab: do an emote or say a line in the chat channel of your choice as you strip and redress. Pick which causes set them off; they never interrupt your performance.",
+            "Share Templates: copy any Strip Template as a Stripher code or export it to a file, and import other people's. Optionally include the Consent Policies it uses or export and import them independently on their own tab (share button under the template/consent policy list).",
+            "Strip Preview: try a template on your outfit a step at a time, without combat or anyone's help (Strip Templates tab).",
+            "More Lifetime Stats: pieces stripped, times fully stripped, deaths while stripping and every emote received, all showable as titles, plus a session recap in chat when a session ends.",
+            "Better Lists: the template and policy lists now work like Glamourer's and Penumbra's, with search, drag and drop, folders inside folders and separator lines.",            
+            "Global Strip Method Toggles: turn damage, emote and gil stripping, Performance Mode and Gambling Mode on or off on their own (Settings tab > General).",
+            "Quick Stats Button: open or close the quick stats window from the Stripher window's title bar.",
         ]),
         ("Changed",
         [
-            "Role Types are now Job Types, with a multiplier for each job.",
-            "Threshold and multiplier changes now apply immediately on change, even in the middle of a fight.",
-            "Damage based sessions with 0 progress will now end by themselves in certain circumstances. When such sessions have some damage accrued, they can now carry on into a duty when loading in from overworld areas.",
-            "Glamourer automation links now switch templates faster.",
-            "\"Redress after being out of combat\" can now be set in seconds, minutes, hours or days.",
+            "New Tab Names and Order: Thresholds is now Triggers (with Damage, Emote and Gil Triggers sections), Strip Order Templates is now Strip Templates, and Lifetime Stats sits on its own at the right.",
+            "Content & Jobs Tab: Content Types and Job Types are now sections of one tab.",
+            "Server Info Bar: Stripher's server info bar entry is now on by default, and damage per piece only shows in combat. (Settings tab > Interface) ",
+            "Strip / Stages: the gear dropdown's Replace is now called Stages.",
+            "Full Strips at Once: a full strip now happens in one go, which is much lighter on sync plugins.",
+            "New Statuses: Fully Stripped, Previewing, Performing and Gambling, in the server info bar too.",
+            "Better Emote Entries: emote entries can now strip or redress several pieces at once, or everything.",
+            "Full Duplicates: duplicating a template now copies every template setting, and the Default template can't be deleted.",
+            "Tidier Window: a clearer Use This Template button, tidier Settings sections, highlighted redress commands, undo icons on reset buttons and narrower fields.",
         ]),
     ];
 

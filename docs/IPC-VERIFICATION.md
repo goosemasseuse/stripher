@@ -77,7 +77,7 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 
 | What | Finding | Source |
 |---|---|---|
-| Seeing emotes done on you | Dalamud has no emote event. Stripher hooks the game's emote handler with `IGameInteropProvider.HookFromSignature`, signature `E8 ?? ?? ?? ?? 48 8D 8B ?? ?? ?? ?? 4C 89 74 24`, delegate `void (ulong unk, ulong instigatorAddress, ushort emoteId, ulong targetId, ulong unk2)`. It passes on emotes whose `targetId` is your `GameObjectId` and whose instigator (found in the object table by address) is another player character. If the signature isn't found, the hook is skipped and the Thresholds tab says so. | MgAl2O4/PatMeDalamud `f05401d` `plugin/EmoteReaderHooks.cs` |
+| Seeing emotes done on you | Dalamud has no emote event. Stripher hooks the game's emote handler with `IGameInteropProvider.HookFromSignature`, signature `E8 ?? ?? ?? ?? 48 8D 8B ?? ?? ?? ?? 4C 89 74 24`, delegate `void (ulong unk, ulong instigatorAddress, ushort emoteId, ulong targetId, ulong unk2)`. It passes on emotes whose `targetId` is your `GameObjectId` and whose instigator (found in the object table by address) is another player character. If the signature isn't found, the hook is skipped and the Triggers tab says so. | MgAl2O4/PatMeDalamud `f05401d` `plugin/EmoteReaderHooks.cs` |
 | Player to player emotes | No such category exists (EmoteCategory is General, Special, Expressions). Stripher uses: a non-empty `LogMessageTargeted` text and `EmoteMode` row 0 (a one-off motion). In: `/dote` (146, message 8040 "You dote upon ."), `/highfive` (213), `/allsaintscharm` (267), `/throw` (85), `/pet` (105). Out: `/sit` (50, no targeted message), `/lean` (203, none), `/study` (296, EmoteMode 82, a pose). 192 emotes are in, 103 out. | xivapi/ffxiv-datamining `csv/en/Emote.csv`, `LogMessage.csv`, `TextCommand.csv`, `EmoteCategory.csv` |
 | Emote rows without a command | Some emotes have a second row with the same name and no text command (`/dote` 146 and 147, `/allsaintscharm` 267 and 268, Change Pose, Stand Up). The game may report either, so Stripher maps a row without a command to the row with the same name that has one. | same |
 | Lumina fields | `Emote.Name`, `Emote.TextCommand` (`RowRef<TextCommand>`, `.Command`, `.Alias`), `Emote.LogMessageTargeted` (`RowRef<LogMessage>`, `.Text`), `Emote.EmoteMode` (`RowRef`), `Emote.Icon`. Compiled against Dalamud's Lumina.Excel. | `Lumina.Excel.Sheets.Emote` |
@@ -85,7 +85,26 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 | Emote icons | `Emote.Icon` is a `uint`, and emote icons are numbers like 246201, so they don't fit in 16 bits. | `Lumina.Excel.Sheets.Emote` |
 | Honorific title | `Honorific.ApiVersion` → `(3, 2)`; `Honorific.SetCharacterTitle(int objectIndex, string titleDataJson)` and `Honorific.ClearCharacterTitle(int objectIndex)`, both actions. IPC titles win over the user's own (`Plugin.TryGetTitle` checks `IpcAssignedTitles` first), and clearing gives the user's title back. Titles longer than 32 characters are refused (`MaxTitleLength`). The local player's title, IPC or not, is announced through `LocalCharacterTitleChanged`, which sync plugins read, so synced players see it. Sync plugins call `SetCharacterTitle` for other players only. | Caraxi/Honorific `3d4676e` `IpcProvider.cs`, `Plugin.cs`, `CustomTitle.cs` |
 
+## 0.4.0 game data and functions
+
+| What | Finding | Source |
+|---|---|---|
+| /random rolls | LogMessage rows 856 "Random! You roll a {n}." and 3887 "Random! You roll a {n} (out of {max}).", log kind 74. Read through Dalamud's `IChatGui.LogMessage` (`ILogMessage.LogMessageId`, `SourceEntity`, `TryGetIntParameter`). | xivapi/ffxiv-datamining `csv/en/LogMessage.csv` |
+| Trade partner | `InventoryManager.TradePartnerEntityId`, looked up with `IObjectTable.SearchByEntityId`. | FFXIVClientStructs (Dalamud API 15) |
+| Friends, party, alliance | `ICharacter.StatusFlags` (`Friend`, `PartyMember`, `AllianceMember`). | Dalamud API 15 |
+| Zone kinds | `TerritoryType.TerritoryIntendedUse`: 0 town, 1 open world, 2 inn, 13 and 14 housing. | Lumina `TerritoryType` |
+| Roll limit | The second int parameter of LogMessage 3887 is the roll's limit (used by Deathstrip). | xivapi/ffxiv-datamining `csv/en/LogMessage.csv` |
+| Houses | `HousingManager.IsInside`, `GetCurrentIndoorHouseId` (`HouseId.TerritoryTypeId`, `WardIndex`, `PlotIndex`, `IsApartment`), `GetCurrentWard`, `GetCurrentPlot`, static `GetOriginalHouseTerritoryTypeId`. Districts by territory: Mist 339, Lavender Beds 340, Goblet 341, Shirogane 641, Empyreum 979. | FFXIVClientStructs (Dalamud API 15), Lumina `TerritoryType` |
+| Worlds and data centers | `IObjectTable.LocalPlayer.CurrentWorld` and Lumina `World.DataCenter`. | Dalamud API 15, Lumina |
+| Emote message setting | `IGameConfig.TryGet(UiConfigOption.EmoteTextType, out uint)`; 0 is taken as emote messages hidden (for the Motion warning). | Dalamud API 15 |
+| Current dance | `Character.EmoteController.EmoteId`, `IsInEmoteLoop()`, `IsEmoting()`. | FFXIVClientStructs |
+| Reactions | `UIModule.ProcessChatBoxEntry` with a `Utf8String` sanitized by `SanitizeString`. | FFXIVClientStructs |
+
 ## Not verifiable from source (needs an in-game test)
+
+- 0.4.0 (round 4): the house and district detected inside and outside houses (including when the indoor house id needs `GetOriginalHouseTerritoryTypeId`); that `EmoteController.EmoteId` reports looping dances and the 10 second grace covers the redraw; that Deathstrip reads the limit from 3887 and follows your target; that the Lifetime Stats tab sits flush right at any window width; that `EmoteTextType` 0 means emote messages are hidden; that the automatic Deathstrip roll and flavour line are sent in the right order, and the losing line before the strip.
+- 0.4.0: that the roll is the first number parameter of log messages 856 and 3887 for your own and other players' rolls; that `TradePartnerEntityId` is set while the trade window is open; that reactions are sent as typed; that 1.5 seconds after the last outfit change is enough for the redraw to finish before an emote reaction plays; that the invisible spacer tab puts Lifetime Stats at the right edge at every UI scale.
+
 
 - Emote thresholds (0.2): that PatMe's signature still matches the current game build, and that the "motion only" form and the seated `/dote` row are reported as expected.
 - The Honorific title (0.2): that it shows on your nameplate and comes back to your own title after 10 seconds.

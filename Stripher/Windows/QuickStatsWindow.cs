@@ -77,6 +77,8 @@ public sealed class QuickStatsWindow : Window
                 StatKeys.Damage   => c.DamageDriving ? _main.DrawDamageItem : null,
                 StatKeys.Redress  => c.SessionActive ? _main.DrawRedressButton : null,
                 StatKeys.Panic    => _main.DrawPanicButton,
+                StatKeys.Perform  => _main.DrawPerformButton,
+                StatKeys.Gamble   => _main.DrawGambleButton,
                 _                 => null,
             };
             if (draw != null)

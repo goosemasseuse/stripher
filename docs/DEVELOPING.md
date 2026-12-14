@@ -87,6 +87,12 @@ Replace `images\icon.png`. It must be **square** and at most **512×512**; Dalam
 
 ---
 
+## 🧩 Adding a template setting
+
+Stripher codes (template sharing) and **Duplicate** copy a template through `Core/TemplateShare.cs`, which reads every public property of `StripTemplate` and the objects it holds. So a new template setting is shared and duplicated automatically: just add it as a property. Mark it `[NotShared]` only when it belongs to this player rather than to the strip routine (like the automation links, the template's folder, or gil saved in a pot). If the setting points at a consent policy, also add it to `Configuration.PolicyReferences()` and to `PoliciesUsedBy` / `ImportTemplate` in `Windows/ConfigWindow.Share.cs`, so the policy travels with the code.
+
+---
+
 ## 🔧 If something goes wrong
 
 - **The Build or Release run is red:** open the run on github.com, click the failed step, and copy the last red lines.

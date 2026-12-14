@@ -13,7 +13,7 @@ namespace Stripher.Core;
 /// per threshold crossing.
 /// Everything here runs on the game's framework thread (IFramework.Update and command handlers).
 /// </summary>
-public sealed class StripController : IDisposable
+public sealed partial class StripController : IDisposable
 {
     /// <summary> Stripher's key ("SHER"), passed to Glamourer calls and used to tag our Penumbra temporary settings. </summary>
     public const uint GlamourerKey = 0x53484552;
@@ -195,6 +195,7 @@ public sealed class StripController : IDisposable
             return;
         }
 
+        Cause = ReactionSource.Other;
         Redress("manual redress", silent: false);
     }
 
@@ -204,6 +205,9 @@ public sealed class StripController : IDisposable
         _config.Panicked = true;
         _config.Save();
         _pending = null;
+        Performing        = null;
+        Game              = null;
+        Cause             = ReactionSource.Other;
         if (_session != null)
             Redress("panic", silent: true);
         Print(message ?? "PANIC: redressed and disarmed. Nothing will be stripped until /stripher resume.");
@@ -227,7 +231,10 @@ public sealed class StripController : IDisposable
     {
         _pending = null;
         if (_session != null)
+        {
+            Cause = ReactionSource.Other;
             Redress("Stripher disabled", silent: false);
+        }
     }
 
     // ---------------------------------------------------------------- per-frame logic
@@ -291,10 +298,14 @@ public sealed class StripController : IDisposable
                 _transitionWhileDead = false;
                 _raiseSeenWhileDead  = false;
                 _log.Information($"Death: territory {_deathTerritory}, PvP {_deathInPvp}.");
+                NoteDeath();
 
                 // Stripping options: "Fully strip when you die".
                 if (_config.StripOnDeath && !_config.RedressOnDeath && IsArmed())
+                {
+                    Cause = ReactionSource.Death;
                     StripEverything(player, "You died");
+                }
             }
 
             _transitionWhileDead |= transitioning;
@@ -333,6 +344,7 @@ public sealed class StripController : IDisposable
         {
             if (_config.RedressOnDeath && dead)
             {
+                Cause = ReactionSource.Death;
                 Redress("you died", silent: false);
             }
             // Only sessions that saw combat: one started by emotes, out of combat, would otherwise be undone at once.
@@ -340,7 +352,10 @@ public sealed class StripController : IDisposable
             {
                 _outOfCombatSince ??= DateTime.UtcNow;
                 if ((DateTime.UtcNow - _outOfCombatSince.Value).TotalSeconds >= _config.RedressOutOfCombatDelay)
+                {
+                    Cause = ReactionSource.Other;
                     Redress("out of combat", silent: false);
+                }
             }
         }
 
@@ -384,6 +399,8 @@ public sealed class StripController : IDisposable
             }
         }
 
+        TickModes(player);
+        TickPreview();
         if (_session == null)
             return;
 
@@ -398,7 +415,14 @@ public sealed class StripController : IDisposable
                 return;
         }
 
-        if (_session is { PendingSteps: > 0 } s && (DateTime.UtcNow - s.LastStepAt).TotalMilliseconds >= _config.StepDebounceMs)
+        if (_session is { Burst: true } b)
+        {
+            // 0.4.0: a full strip takes every step at once, with one Penumbra redraw at the end, instead of one step at a time (each
+            // of which a sync plugin would send on its own).
+            b.Burst = false;
+            RunBurst(player.ObjectIndex, b);
+        }
+        else if (_session is { PendingSteps: > 0 } s && (DateTime.UtcNow - s.LastStepAt).TotalMilliseconds >= _config.StepDebounceMs)
         {
             s.PendingSteps--;
             s.LastStepAt = DateTime.UtcNow;
@@ -410,10 +434,11 @@ public sealed class StripController : IDisposable
             u.LastStepAt = DateTime.UtcNow;
             UndoStep(player.ObjectIndex);
         }
-        else if (_session is { } idle && !inCombat && !transitioning && IdleEndReason(idle) is { } reason)
+        else if (_session is { } idle && !_previewing && !inCombat && !transitioning && IdleEndReason(idle) is { } reason)
         {
             // Nothing is off any more (or never came off): the session ends as if Redress were used, so nothing shows
             // "Stripping" with nothing off. The next damage or emote threshold starts a new one.
+            Cause = ReactionSource.Other;
             Redress(reason, silent: !_config.ChatFeedback);
         }
     }
@@ -422,12 +447,16 @@ public sealed class StripController : IDisposable
     public Func<bool>? Paused { get; set; }
 
     private bool IsArmed()
-        => _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current) && _config.IsJobEnabled(CurrentJob, CurrentRole)
+        => !_previewing && _config.Enabled && !_config.Panicked && _config.IsContentEnabled(_content.Current) && _config.IsJobEnabled(CurrentJob, CurrentRole)
          && Paused?.Invoke() != true;
 
     private void OnDamage(uint damage, int objectIndex, uint maxHp)
     {
         // Waiting to restart after a new outfit: keep the damage and count it once the new session starts.
+        // Settings > General > Enabled Strip Methods, and consent (0.4.0): the damage section's policy, judged by who is around you.
+        if (!_config.DamageStripping || !DamageAllowed())
+            return;
+
         if (_pending != null)
         {
             _pending.Damage += damage;
@@ -462,6 +491,7 @@ public sealed class StripController : IDisposable
             stepped        =  true;
             s.Accumulator -= s.Threshold;
             // A piece that healing was about to put back stays off instead.
+            Cause = ReactionSource.Damage;
             if (s.PendingUndos > 0)
                 s.PendingUndos--;
             else
@@ -622,7 +652,10 @@ public sealed class StripController : IDisposable
             if (s.PendingSteps > 0)
                 s.PendingSteps--;
             else if (s.StepsTaken - s.PendingUndos > 0)
+            {
+                Cause = ReactionSource.Healing;
                 s.PendingUndos++;
+            }
             else
                 return; // fully dressed: the rest of the heal has nothing to undo
 
@@ -660,12 +693,12 @@ public sealed class StripController : IDisposable
     /// </summary>
     private readonly Dictionary<(Guid Row, uint Emote), int> _emoteCounts = new();
 
-    /// <summary> Which table the counters belong to: Guid.Empty for the Thresholds tab's, otherwise the template's id. </summary>
+    /// <summary> Which table the counters belong to: Guid.Empty for the Triggers tab's, otherwise the template's id. </summary>
     private Guid? _emoteContext;
 
     private DateTime? _titleUntil;
 
-    /// <summary> The emote table in use: the active template's own, or the Thresholds tab's. </summary>
+    /// <summary> The emote table in use: the active template's own, or the Triggers tab's. </summary>
     public EmoteThresholdSet EmoteSetInUse
         => _config.EmoteThresholdsFor(_config.ActiveTemplate);
 
@@ -673,7 +706,7 @@ public sealed class StripController : IDisposable
     public int EmoteProgress(EmoteThresholdSet set, EmoteThreshold row)
         => ReferenceEquals(set, EmoteSetInUse) ? _emoteCounts.GetValueOrDefault((row.Id, row.EmoteId)) : 0;
 
-    /// <summary> Switching between the Thresholds tab's table and a template's own, or between templates, restarts every counter. </summary>
+    /// <summary> Switching between the Triggers tab's table and a template's own, or between templates, restarts every counter. </summary>
     private void SyncEmoteContext()
     {
         var t   = _config.ActiveTemplate;
@@ -693,7 +726,7 @@ public sealed class StripController : IDisposable
         SyncEmoteContext();
 
         // Emotes ignore the content type and role ticks and multipliers, which are about combat damage.
-        if (!_config.Enabled || _config.Panicked || Paused?.Invoke() == true || !_clientState.IsLoggedIn)
+        if (_previewing || !_config.EmoteStripping || !_config.Enabled || _config.Panicked || Paused?.Invoke() == true || !_clientState.IsLoggedIn)
             return;
 
         var player = _objects.LocalPlayer;
@@ -704,6 +737,12 @@ public sealed class StripController : IDisposable
         var set = EmoteSetInUse;
         if (set.Entries.FirstOrDefault(e => e.Enabled && e.EmoteId == id) is not { } row)
             return;
+
+        // Consent (0.4.0): the row's policy decides whether this player's emote counts.
+        if (!ConsentAllows(set.Consent, row.PolicyId, from, Emotes?.Get(id)?.Name ?? $"Emote {id}"))
+            return;
+
+        NoteEmote(id, from);
 
         if (row.Redress)
         {
@@ -732,9 +771,15 @@ public sealed class StripController : IDisposable
 
         // Threshold reached: this row's counter starts over, and one strip step happens.
         _emoteCounts[key] = 0;
-        _log.Information($"{name} on you reached {row.Count}: strip step.");
+        _log.Information($"{name} on you reached {row.Count}: strip {(row.Everything ? "everything" : row.Pieces.ToString())}.");
+        Cause = ReactionSource.Emotes;
         ShowProgressTitle(false, 0, TitleUnit.Turns);
-        QueueEmoteStep(player, $"{name} x{row.Count}");
+        if (row.Everything)
+            StripEverything(player, $"{name} x{row.Count}");
+        else if (row.Pieces > 1)
+            QueueGilSteps(player, row.Pieces, $"{name} x{row.Count}", []);
+        else
+            QueueEmoteStep(player, $"{name} x{row.Count}");
     }
 
     /// <summary>
@@ -760,8 +805,25 @@ public sealed class StripController : IDisposable
         }
 
         _emoteCounts[key] = 0;
-        _log.Information($"{name} on you reached {row.Count}: redress step.");
+        _log.Information($"{name} on you reached {row.Count}: redress {(row.Everything ? "everything" : row.Pieces.ToString())}.");
+        Cause = ReactionSource.Emotes;
         ShowProgressTitle(true, 0, TitleUnit.Turns);
+
+        // 0.4.0: a row can put several pieces back, or everything (the same as Redress: the session ends).
+        if (row.Everything)
+        {
+            if (_pending != null)
+                _pending.EmoteSteps = 0;
+            if (_session != null)
+                Redress($"{name} x{row.Count}: full redress", silent: !_config.ChatFeedback);
+            return;
+        }
+
+        if (row.Pieces > 1)
+        {
+            RedressGilSteps(row.Pieces, $"{name} x{row.Count}", []);
+            return;
+        }
 
         if (_pending != null)
         {
@@ -913,7 +975,7 @@ public sealed class StripController : IDisposable
 
     // ---------------------------------------------------------------- gil thresholds
 
-    /// <summary> The gil table in use: the active template's own, or the Thresholds tab's. </summary>
+    /// <summary> The gil table in use: the active template's own, or the Triggers tab's. </summary>
     public GilThresholdSet GilSetInUse
         => _config.GilThresholdsFor(_config.ActiveTemplate);
 
@@ -942,9 +1004,9 @@ public sealed class StripController : IDisposable
     ///   while something is off, like strip and redress emotes.
     /// Like emotes, gil ignores the content type and role ticks and multipliers.
     /// </summary>
-    public void OnTradeGil(long delta)
+    public void OnTradeGil(long delta, IPlayerCharacter? partner)
     {
-        if (delta == 0 || !_config.Enabled || _config.Panicked || Paused?.Invoke() == true || !_clientState.IsLoggedIn)
+        if (delta == 0 || _previewing || !_config.GilStripping || !_config.Enabled || _config.Panicked || Paused?.Invoke() == true || !_clientState.IsLoggedIn)
             return;
 
         var player = _objects.LocalPlayer;
@@ -956,11 +1018,17 @@ public sealed class StripController : IDisposable
         var verb      = direction == GilDirection.Receive ? "Received" : "Paid";
         var set       = GilSetInUse;
 
+        // Consent (0.4.0): only rows whose policy lets this trade partner through count.
+        var allowed = set.Entries.Where(r => r.Matches(direction, amount)
+            && ConsentAllows(set.Consent, r.PolicyId, partner, $"{verb.ToLowerInvariant()} {Gil(amount)} gil")).ToList();
+        if (allowed.Count > 0)
+            NoteGil(delta);
+
         int  strip = 0, redress = 0;
         bool stripAll = false, redressAll = false;
         long toStripPots = 0, toRedressPots = 0;
         long? stripLeftover = null, redressLeftover = null;
-        foreach (var row in set.Entries.Where(r => r.Matches(direction, amount)))
+        foreach (var row in allowed)
         {
             // Leftover: a "More Than or at Least" row (Any Amount counts as at least 1) leaves what the trade has over its amount. With
             // several such rows for one direction, the one with the highest amount counts, so the same gil never fills a pot twice.
@@ -986,7 +1054,7 @@ public sealed class StripController : IDisposable
 
         // Lifetime records: a trade counts towards stripping if any strip entry matched it, and towards redressing if any redress entry
         // did; as earned when you received the gil, as paid when you paid it.
-        var matched = set.Entries.Where(r => r.Matches(direction, amount)).ToList();
+        var matched = allowed;
         if (CharacterKey is { } charKey && Records != null)
         {
             var kinds = new List<RecordKind>();
@@ -1059,6 +1127,7 @@ public sealed class StripController : IDisposable
             ShowProgressTitle(true, redressLeft, TitleUnit.Gil);
 
         var what = $"{verb} {Gil(amount)} gil";
+        Cause    = ReactionSource.Gil;
         if (stripAll)
         {
             _log.Information($"{what}: strip everything.");
@@ -1138,6 +1207,9 @@ public sealed class StripController : IDisposable
                 Print($"{what}: nothing left to take off.{tail}");
             return;
         }
+
+        if (count == int.MaxValue)
+            s.Burst = true;
 
         // Steps past the last piece do nothing, so "everything" is every action still queued (a step can take more than one).
         var left = s.Slots.Sum(r => r.Queue.Count) + (s.WeaponDone ? 0 : 1);
@@ -1368,10 +1440,60 @@ public sealed class StripController : IDisposable
         {
             // Body (Mod) slots have nothing to take off (the editor and Normalize never give them a strip step).
             if (!slot.Config.IsBodyMod)
+            {
                 StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
+                NotePieceOff(slot.Config.Slot);
+            }
         }
         else
             ApplyStage(objectIndex, slot.Config, action.StageIndex, s);
+    }
+
+    /// <summary> Takes every pending step now, deferring Penumbra redraws to a single one at the end. </summary>
+    private void RunBurst(int objectIndex, Session s)
+    {
+        _bursting      = true;
+        _deferRedraw   = true;
+        _redrawPending = false;
+        try
+        {
+            // Each step takes at least one action, so this ends; the cap is only a guard.
+            for (var guard = 0; s.PendingSteps > 0 && !s.Complete && guard < 1000; ++guard)
+            {
+                s.PendingSteps--;
+                DoStep(objectIndex);
+            }
+
+            s.PendingSteps = 0;
+            s.LastStepAt   = DateTime.UtcNow;
+        }
+        finally
+        {
+            _bursting    = false;
+            _deferRedraw = false;
+            if (_redrawPending)
+            {
+                _redrawPending = false;
+                _penumbra.Redraw(objectIndex);
+                LastWriteAt = DateTime.UtcNow;
+            }
+        }
+
+        // The whole burst counts as one strip step for reactions.
+        Raise(StripEvent.StepTaken);
+    }
+
+    private bool _deferRedraw;
+    private bool _redrawPending;
+
+    /// <summary> Redraws now, or once at the end of a burst. </summary>
+    private void RequestRedraw(int objectIndex)
+    {
+        LastWriteAt = DateTime.UtcNow;
+        if (_deferRedraw)
+            _redrawPending = true;
+        else
+            _penumbra.Redraw(objectIndex);
     }
 
     private void DoStep(int objectIndex)
@@ -1385,6 +1507,7 @@ public sealed class StripController : IDisposable
                 s.Complete         = true;
                 s.ReachedFullStrip = true;
                 Print("Fully stripped.");
+                NoteFullyStripped();
             }
 
             return;
@@ -1410,7 +1533,10 @@ public sealed class StripController : IDisposable
         finally
         {
             _selfWriting = false;
+            LastWriteAt  = DateTime.UtcNow;
         }
+
+        Raise(StripEvent.StepTaken);
 
         // Say "Fully stripped" right after the last piece, not at the next threshold.
         MarkCompleteIfDone(s);
@@ -1493,17 +1619,19 @@ public sealed class StripController : IDisposable
             }
 
             if (redraw)
-                _penumbra.Redraw(objectIndex);
+                RequestRedraw(objectIndex);
 
             s.StepsTaken--;
             s.Complete   = false;
             RefreshExpected(objectIndex, s);
+            NotePiecesOn(s, rec.Actions.Where(a => a.Action.IsStrip && !a.Slot.Config.IsBodyMod).Select(a => a.Slot.Config.Slot).Distinct());
             if (_config.ChatFeedback)
                 Print($"Put back on: {string.Join(", ", names)}.");
         }
         finally
         {
             _selfWriting = false;
+            LastWriteAt  = DateTime.UtcNow;
         }
     }
 
@@ -1570,6 +1698,7 @@ public sealed class StripController : IDisposable
         {
             s.Complete = true;
             Print("Fully stripped.");
+            NoteFullyStripped();
         }
 
         return true;
@@ -1668,14 +1797,14 @@ public sealed class StripController : IDisposable
                 foreach (var mod in stage.EnableMods.Where(m => m.Length > 0))
                     changed |= SetModTemporary(objectIndex, s, mod, enabled: true, null, null);
                 if (changed)
-                    _penumbra.Redraw(objectIndex);
+                    RequestRedraw(objectIndex);
                 break;
             }
             case StageType.ModOption:
             {
                 if (stage.OptionMod.Length > 0 && stage.OptionGroup.Length > 0
                  && SetModTemporary(objectIndex, s, stage.OptionMod, enabled: true, stage.OptionGroup, stage.OptionValues))
-                    _penumbra.Redraw(objectIndex);
+                    RequestRedraw(objectIndex);
                 break;
             }
         }
@@ -1814,7 +1943,10 @@ public sealed class StripController : IDisposable
                        + $"loading screen {_transitionWhileDead}, same zone {sameZone}, {distance:F1} yalms from death, "
                        + $"Raise offer seen {_raiseSeenWhileDead}).");
         if (_session != null && (revive ? _config.RedressOnRevive : _config.RedressOnRespawn))
+        {
+            Cause = ReactionSource.Death;
             Redress(revive ? "you were revived" : "you respawned", silent: false);
+        }
     }
 
     // ---------------------------------------------------------------- redress
@@ -1827,6 +1959,7 @@ public sealed class StripController : IDisposable
         if (s == null)
             return;
 
+        NoteSessionEnded(s);
         var player = _objects.LocalPlayer;
         if (player == null)
             return;
@@ -1889,6 +2022,7 @@ public sealed class StripController : IDisposable
         finally
         {
             _selfWriting = false;
+            LastWriteAt  = DateTime.UtcNow;
         }
 
         if (!silent)
@@ -1981,6 +2115,7 @@ public sealed class StripController : IDisposable
                 if (current.Get(key) is { } v)
                     newBaseline.Slots[key] = v;
 
+            Cause = ReactionSource.Other;
             Redress("new outfit detected", silent: true, newBaseline);
 
             // The new outfit may come from a different Glamourer automation design, which can mean a different strip template.
@@ -2038,6 +2173,7 @@ public sealed class StripController : IDisposable
         finally
         {
             _selfWriting = false;
+            LastWriteAt  = DateTime.UtcNow;
         }
 
         _stateDirty = false;
@@ -2131,6 +2267,7 @@ public sealed class StripController : IDisposable
     private sealed class Session
     {
         public required AppearanceSnapshot Baseline;
+        public readonly DateTime StartedAt = DateTime.UtcNow;
         public AppearanceSnapshot Expected = new();
         public required double BaseThreshold;
 
@@ -2139,6 +2276,9 @@ public sealed class StripController : IDisposable
         public double Threshold;
         public double Accumulator;
         public int PendingSteps;
+
+        /// <summary> A full strip (death, an Everything emote or gil entry) is queued: take every pending step in one go (0.4.0). </summary>
+        public bool Burst;
         public DateTime LastStepAt = DateTime.MinValue;
         public required StripTemplate Template;
         public required List<SlotRuntime> Slots;

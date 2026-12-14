@@ -1,5 +1,6 @@
 using System;
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 
@@ -27,11 +28,20 @@ public sealed unsafe class GilWatcher : IDisposable
 
     private DateTime? _closedAt;
 
-    /// <summary> Gil changed hands in a trade: positive when you received it, negative when you paid it. Runs on the main thread. </summary>
-    public event Action<long>? TradeGil;
+    /// <summary>
+    /// Gil changed hands in a trade: positive when you received it, negative when you paid it, and the trade partner (null if Stripher
+    /// couldn't find them). Runs on the main thread.
+    /// </summary>
+    public event Action<long, IPlayerCharacter?>? TradeGil;
 
-    public GilWatcher(IFramework framework, ICondition condition, IClientState clientState, IPluginLog log)
+    /// <summary> The trade partner's entity id, noted while the trade window is open (0.4.0, for consent policies). </summary>
+    private uint _partner;
+
+    private readonly IObjectTable _objects;
+
+    public GilWatcher(IFramework framework, ICondition condition, IClientState clientState, IObjectTable objects, IPluginLog log)
     {
+        _objects     = objects;
         _framework   = framework;
         _condition   = condition;
         _clientState = clientState;
@@ -41,6 +51,13 @@ public sealed unsafe class GilWatcher : IDisposable
 
     public void Dispose()
         => _framework.Update -= OnUpdate;
+
+    /// <summary> The game keeps the trade partner's entity id while a trade is open. </summary>
+    private static uint TradePartner()
+    {
+        var inv = InventoryManager.Instance();
+        return inv == null ? 0 : inv->TradePartnerEntityId;
+    }
 
     private static long? CurrentGil()
     {
@@ -77,6 +94,7 @@ public sealed unsafe class GilWatcher : IDisposable
 
             _gilAtOpen = CurrentGil();
             _closedAt  = null;
+            _partner   = TradePartner();
             return;
         }
 
@@ -84,13 +102,16 @@ public sealed unsafe class GilWatcher : IDisposable
         {
             var delta = now - _gilAtOpen.Value;
             _gilAtOpen = null;
-            _log.Information($"Trade: {(delta > 0 ? "received" : "paid")} {Math.Abs(delta):N0} gil.");
-            TradeGil?.Invoke(delta);
+            var partner = _partner != 0 ? _objects.SearchByEntityId(_partner) as IPlayerCharacter : null;
+            _log.Information($"Trade: {(delta > 0 ? "received" : "paid")} {Math.Abs(delta):N0} gil{(partner != null ? $" with {partner.Name}" : string.Empty)}.");
+            TradeGil?.Invoke(delta, partner);
             return;
         }
 
         if (open)
         {
+            if (TradePartner() is var id and not 0)
+                _partner = id;
             _closedAt = null;
             return;
         }

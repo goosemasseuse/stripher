@@ -51,6 +51,13 @@ public sealed class SyncedPlayerWatcher : IDisposable
     /// <summary> Which sync plugins answered at the last check (for the Advanced tab). </summary>
     public IReadOnlyList<string> Responding { get; private set; } = [];
 
+    /// <summary> The synced players around you at the last check (0.4.0: for consent policies that count only synced players). </summary>
+    public IReadOnlyCollection<nint> SyncedAddresses
+        => _seen;
+
+    /// <summary> Set by the plugin: whether something else needs the synced players (a consent policy), so they're checked without the panic option. </summary>
+    public Func<bool>? NeededElsewhere { get; set; }
+
     /// <summary> How many synced players were around at the last check. </summary>
     public int SyncedPlayersNearby
         => _seen.Count;
@@ -86,7 +93,8 @@ public sealed class SyncedPlayerWatcher : IDisposable
 
     private void Tick()
     {
-        if (!_config.PanicOnSyncedPlayer || !_clientState.IsLoggedIn || _objects.LocalPlayer is not { } self)
+        var needed = _config.PanicOnSyncedPlayer || NeededElsewhere?.Invoke() == true;
+        if (!needed || !_clientState.IsLoggedIn || _objects.LocalPlayer is not { } self)
         {
             _seen      = [];
             Responding = [];
@@ -134,7 +142,7 @@ public sealed class SyncedPlayerWatcher : IDisposable
 
         // Only a synced player who was not there at the last check triggers it. So after /stripher resume, the people already
         // around you don't put you straight back into panic; the next one who arrives does.
-        if (arrived.Count == 0 || !_config.Enabled || _config.Panicked)
+        if (arrived.Count == 0 || !_config.PanicOnSyncedPlayer || !_config.Enabled || _config.Panicked)
             return;
 
         var who = arrived.Select(a => $"{players[a]} ({current[a]})").ToList();

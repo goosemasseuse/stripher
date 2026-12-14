@@ -3,6 +3,74 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.4.0
+
+### New
+- **Stripher codes:** share a strip template the way Glamourer, Penumbra and Honorific share theirs. The new share button under the template list (Strip Templates tab) can **Copy Stripher code to clipboard**, **Export to file...** (a `.strip` file), **Import from clipboard** and **Import from file...**.
+  - A code holds every template setting: slot order, locks, Strip and Stages slots, Body (Mod) items, links, sequencing, strip target, multiplier ticks, the template's own damage, emote and gil triggers, Performance Mode, Gambling Mode, titles and reactions. Settings added in later versions are included automatically.
+  - Not included: the template's Glamourer automation links (they point at your own designs), its folder and separator line, and the gil in its pots.
+  - **Include Consent Policy** (at the bottom of the share menu, off by default) adds the consent policies the template's triggers use, but never the players named in them, so a shared policy can't single anyone out. Rules that only named players are left out. When importing with it ticked, the code's policies are always added as new policies (numbered if you already have one with that name) and never replace yours. With it off, an imported template uses your Default policy.
+  - An imported template goes under the selected one, in its folder. It isn't put into use until you double-click it.
+- **Consent tab:** consent policies decide whose emotes, trades and dice rolls count, and when damage may strip you.
+  - Each policy is a list of rules, checked from the top. The first rule that matches decides. Each rule reads **Allow** or **Block** *who* (Anyone, Friends, Party members, Alliance members, Free Company members, or players you name), *where* (Anywhere, or Cities, Housing, Inns, Open world, Duties, zones you search for and specific houses such as The Goblet, Ward 4, Plot 19, optionally only on chosen data centers and worlds) and *when* (Anytime, a local time window with days of the week, or an Eorzea time window). If no rule matches, the action is blocked.
+  - The **Default** policy can't be removed and allows anyone, anywhere, anytime. Its **Reset to Default** button puts that back. Policies can be added, duplicated, reordered and deleted (hold Ctrl). Deleting a policy moves the sections and entries that used it to their section's policy, or to Default.
+  - For damage, a rule's *who* means who is around you. Each policy chooses whether that means anyone loaded near you or only players synced to you through Lightless, PlayerSync or Snowcloak. For example, "Allow Friends, 18:00-23:00" lets damage strip you in the evening while a friend is around.
+  - **Right now** shows what the selected policy would decide at this moment, for damage and for your target.
+  - **Say in chat when a policy blocks something** (on by default) and **Show a notification when a policy blocks something** (off by default).
+  - **Share policies on their own:** the share button under the policy list copies or exports the selected policy (a `.stripconsent` file) and imports others'. Named players are never shared, and an import is always added as a new policy. **Convert Local Times to my Time Zone** (on by default) moves local time windows into your time zone, days included, so they cover the same moments as for the person who shared them.
+- **Consent on the Triggers and Modes tabs and in templates:** under each section's title (damage, emotes, gil, and others' dice rolls in Gambling Mode) are **Enforce consent policies** (on by default: the Default policy allows everyone, so nothing is blocked until you pick a stricter policy) and a searchable **Default consent policy** dropdown. Emote and gil entries and roll rules have a **Consent** column with their own policy. New entries start with the section's policy, and changing the section's policy asks whether its entries change too. A template's own triggers have the same settings.
+- **Modes tab** with two new ways to strip without combat. Each only runs after you start it, and stops by itself once you're fully stripped or when Stripher is disabled or panicked. Each template can have its own settings (**Template Modes**).
+  - **Performance Mode**, for stripteases: a piece comes off every N seconds or minutes, with an optional +/- random spread (also in seconds or minutes). Click the new **Perform** button at the top of the window (also in the quick stats window) and pick how to perform: **With Emote** or **No Emote**. With No emote turned off, Perform starts With Emote right away. The Modes tab has a start button for each.
+    - **With Emote** (`/stripher perform`): pick dances with **Add Dance** (any emote, such as /dance), each with its own timing. Pieces come off on a dance's timing while you do it, and nothing comes off between dances.
+    - **No Emote** (`/stripher timer`): a plain timer on the **No emote** timing, whatever you do.
+    - **Auto** on a dance (off by default) starts Performance Mode when you do that emote.
+    - After a piece comes off, a dance keeps its timing for a few seconds, so the outfit change stopping your emote doesn't lose your place.
+  - **Gambling Mode**, for dice games, with two games; one runs at a time, so a roll never counts for both. Click the new **Gamble** button and pick a game; if only one of them is turned on, it starts right away (while one runs, the button reads **Stop Deathstrip** or **Stop Strip Roulette**). The Modes tab has a start button for each. `/stripher deathstrip` and `/stripher roulette` start or stop a game, and `/stripher gamble` starts the last game played.
+    - **Deathstrip (Deathroll):** a deathroll against your target. A plain /random from you or your target starts a game (on by default), each next roll is out of the last number, and whoever rolls a 1 loses. When you lose, you strip a number of pieces or everything.
+    - **Automatically roll for me after my target rolls** (off by default), after 1 second (- and + change it by 0.5).
+    - **Say a flavour text before each automatic roll** and **Say a flavour text when I lose and strip** (both off by default), each in the chat channel you pick (Say by default). 50 lines are included for each. No line repeats during a Deathstrip run until all of them have been used. **Edit Flavour Texts** opens a resizable window with a tab for each list, to add, change and remove lines, **Clear All Entries** and **Reset to Default** (both ask first). Changes are saved as you make them.
+    - **Strip Roulette:** rules that read like sentences, under column headers, checked from the top: "When I roll under 500, strip 1 piece", "When anyone rolls between 69 and 420, redress 2 pieces", "When someone else rolls exactly 666, strip everything".
+- **Enabled Strip Methods** (Settings > General, under Enabled): **Damage based stripping**, **Emote based stripping**, **Gil based stripping**, **Performance mode** and **Gambling mode**, all on by default. Turning one off stops it completely, whatever its own settings say, and its section shows a yellow note.
+- **Strip Preview:** a new button under each template's Reset to Default Order and Add Body (Mod) buttons (Strip Templates tab). It tries the template on your current outfit with **Next Step**, **Put Back**, **Auto-play** (one step every 2 seconds) and **End Preview**. Nothing else strips you during a preview, and it doesn't count towards stats, titles or reactions.
+- **Reactions tab:** do an emote, or say a line in a chat channel you pick, on any strip step or redress step, when any item is stripped or redressed, when a chosen piece comes off, or when you're fully stripped or fully redressed.
+  - Emote reactions and chat reactions have a table each, with **Add Emote Reaction** and **Add Chat Reaction**. The emote table's **Log** column posts the emote's usual chat message too; it's off by default, so only the motion plays. A warning sign shows when your game already hides emote messages. Lines can go to Say, Custom emote, Party, Alliance, Yell, Shout, Free Company and every linkshell, and `{piece}` becomes the piece's name.
+  - Each reaction has a **chance** and a **cooldown**, and there's a gap of at least 2 seconds between any two reactions.
+  - Reactions wait until your outfit change has been redrawn (1.5 seconds by default, adjustable with - and + in steps of 0.5), so the redraw doesn't cancel an emote.
+  - **Reaction Sources** (under Enable reactions) turns reactions on or off for each cause: Damage, Healing, Emotes, Gil, Deathstrip, Strip Roulette, Death, and Redress, PANIC and session end (Damage, Healing, Death, and Redress, PANIC and session end are off by default). No reactions happen while Performance Mode runs, so they never interrupt a dance.
+  - **Enable reactions** is off by default, and the tab explains what to keep in mind before setting up chat lines. Each template can have its own reactions (**Template Reactions**).
+- **Emote entries strip or redress more than one piece:** each emote entry now has **Exactly** a number of pieces (1 by default, as before) or **Everything**, like gil entries. Redress Everything is the same as Redress.
+- **Lifetime Stats tab:** new **Lifetime Stripping Records** above the gil records, kept for each character like the gil records: **Pieces stripped**, **Times fully stripped**, **Deaths while stripping**, and a collapsible **Emotes received** list with a count for each emote. Each can be reset (it asks twice), and each can show as a permanent title (Titles tab).
+- **Session recap:** when a strip session ends, chat sums it up, for example "Session recap: You lost 6 pieces over 4m12s; fully stripped once; 14 emotes, top emoter: Some Player (9)." Turn it off on the Lifetime Stats tab, which also shows the last recap.
+- **New template and policy lists**, like Glamourer's Designs and Penumbra's Mods: a filter box on top, and the same solid bar of buttons under both lists: New, Share (copy, export, import), Duplicate, New folder, Separator line, Delete.
+  - **New folder** makes an empty folder (use `/` to make it inside others, such as `Raids/Savage`). Drag entries and folders into folders, and folders into other folders; drop on the top part of a folder to put something above it instead. Right-click a folder to rename it (a name with `/` moves it) or remove it (what's in it stays, one level up).
+  - **Separator line** draws a line under the selected entry.
+  - The list keeps the order you drag it into, top to bottom through the folders. That order decides between templates linked to the same automation design; each template's Glamourer Automation Links section shows its priority.
+- A link icon in front of a template's name shows it's linked to Glamourer automation.
+- **Quick stats button** in the window's title bar opens or closes the quick stats window.
+
+### Changed
+- **Tabs renamed and reordered:** Settings · Strip Templates · Triggers · Modes · Reactions · Titles · Consent · Content & Jobs, with **Lifetime Stats** on its own at the right edge of the window. Strip Order Templates is now **Strip Templates**, and Thresholds is now **Triggers**. Its sections, and each template's, are now **Damage Triggers**, **Emote Triggers** and **Gil Triggers**.
+- The gear dropdown now reads **Strip / Stages** (it was Strip / Replace).
+- Every reset button now has the same undo icon, and the Titles tab's **No Colors** buttons have one too.
+- **Settings > General:** lines now separate Enabled, Enabled Strip Methods, Redress options, Healing options and Stripping options.
+- **Consent tab:** the last row of every policy now reads **Block · Anyone else** (hover it for the details), which keeps the Who column narrow.
+- **Content & Jobs tab:** the Content Types and Job Types tabs are now two collapsible sections of one **Content & Jobs** tab. Each section has its own **Reset to Default**.
+- **Strip Templates tab:**
+  - Template Settings, Template Triggers, Template Modes, Template Titles and Template Reactions are now sub-sections of one **Template Settings, Triggers, Modes, Titles & Reactions** section, under Glamourer Automation Links.
+  - The top line now reads **Use This Template** (or a green, greyed-out **Currently In Use** with a tick), **Template Name:** and the name.
+  - The slot list header now reads **Order** above the arrows and **#. Slot** above the names.
+  - The **Default** template can't be deleted (it can still be renamed and changed).
+- **A full strip happens at once:** dying, or an emote or gil entry set to Everything, now takes every remaining step in one go, with a single Penumbra redraw, instead of one piece after another. That's much lighter on sync plugins.
+- **Status:** the status at the top of the window, in the quick stats window and in the server info bar now also says **Fully Stripped**, **Previewing**, **Performing** and **Gambling**. Settings > Interface > Server Info Bar has icons for Performing (Element Fire), Gambling (Dice) and Previewing (Camera Mode).
+- The **Perform** and **Gamble** buttons are greyed out when the mode can't start, for example when you're already fully stripped.
+- Emote and gil entries' **Remove** buttons are now just a trash can icon.
+- **Server info bar:** "Show stats in the server info bar" is now on by default, and Damage per piece has **Show only when in combat** (on by default).
+- The manual redress commands under Settings > Redress options stand out more.
+- **Reactions:** the advice about chat reactions is a collapsible section with a yellow title. "When" now reads, in order: Any strip step, Any redress step, Any item is stripped, Any item is redressed, I'm fully stripped, I'm fully redressed, This piece comes off.
+- Many dropdowns and number boxes are narrower, sized to what they show.
+- **Duplicating a template** now copies every template setting, including ones added in later versions.
+- `/stripher perform` and `/stripher gamble` (also `start` and `stop`) are new.
+
 ## 0.3.0
 
 This release includes everything from the 0.2.1 test builds, plus gil thresholds.
