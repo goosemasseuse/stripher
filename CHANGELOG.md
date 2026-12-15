@@ -3,6 +3,40 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.5.0
+
+### New
+- **Autostart for both games** (Modes tab > Gambling Mode, off by default):
+  - **Deathstrip > Enable Autostart:** Deathstrip is always on guard. A plain /random by you or your target starts Deathstrip and its first game, without pressing a button, and Deathstrip ends with the game (someone rolls a 1, or nobody rolls for 10 minutes).
+  - **Strip Roulette > Enable Autostart:** Strip Roulette runs in the background whenever no game is running, so its rules can strip or redress you at any time, the way emotes can. It doesn't show as a running game anywhere.
+  - Deathstrip always comes first: while it runs, Strip Roulette waits, and a plain /random by you or your target starts Deathstrip even when Strip Roulette's rules have already stripped you a bit.
+  - A game started with its button or command runs as before, until you stop it, and nothing autostarts meanwhile.
+- **Mode Titles** (Titles tab, between Temporary and Permanent Titles): titles that stay on while a mode runs. Temporary titles still show over them, and they show over your permanent title.
+  - **Performance Mode:** "Stripping in 5 minutes", changing once a minute (rounded down), then at 60, 30, 15 and 5 seconds, so sync plugins aren't flooded.
+  - **Deathstrip:** "Playing Deathstrip with Foxxy", with your opponent's first name, or their initials ("A. B.") when it's too long to fit.
+  - **Strip Roulette:** "Playing Strip Roulette", or instead "Roll under 500 to strip me!" with the rule ticked in Strip Roulette's new **Title** column (only for anyone's or someone else's rolls). With none ticked, Stripher picks the rule with the best chance to strip you until you pick one yourself. While Strip Roulette only runs in the background, they show only with its new **Show temporary title even when running in the background (autostart)** ticked.
+
+- **Moodles Reactions** (Reactions tab, needs the Moodles plugin): apply, stack up, lower or remove one of your Moodles, or apply or remove one of your Moodles presets, on the same events as the other reactions. They keep happening during Performance Mode, since they can't interrupt a dance.
+  - Lowering a stack works best with Moodles' **Allow applying moodles from everyone.** ticked (Moodles > Settings); the tab says so in yellow. Without it, Stripher removes the Moodle and applies it again with one stack less, which replays its effect and restarts its timer.
+
+### Changed
+- **Performance Mode:** the hidden 3 second minimum between pieces is gone, so a piece can come off as often as once a second, and the countdown shows minutes and seconds from a minute up. A +/- bigger than the wait no longer gets cut down: 10 seconds +/- 30 seconds now waits anywhere from 1 to 40 seconds (it was 1 to 19), and the +/- help says how the spread works.
+- **Reactions:** the gap between reactions can now be as short as 1 second.
+- **Christmas theme** (Settings > Interface, on by default): from 1 to 31 December, both included, Stripher's windows (this What's New window too) get a snowy night sky with gently falling snow and a string of twinkling fairy lights, in Christmas red, holly green, gold and icy blue. The days are yours to pick (a range can run over New Year, such as 20 December to 6 January); off, or outside those days, the usual pink night sky shows.
+- **A fresh look:** the main window opens with a night-sky header (a plum gradient with softly twinkling sparkles, a big glowing Stripher title, and the status in a rounded card) over a faint dot grid, all drawn in code. The main and quick stats windows have rounded corners and pink accents for tabs, section headers, checkmarks and sliders; the title bar keeps only its buttons, since the header shows the name and version. The quick stats window gets the same starry sky while it has its frame, and on every tab but Strip Templates and Consent the contents of each section sit in a little from the edge (half the usual indent). Every empty table (emotes, gil, reactions, Moodles reactions, Strip Roulette and consent rules) shows a card saying what it's for with an **Add your first...** button, and the emote, gil and Strip Roulette tables fit Exactly/Everything and the number of pieces in one Pieces column (the number only shows for Exactly). The gil pots sit in a collapsible **Gil Pots** section, and the Strip Templates and Consent lists no longer get a stray scrollbar beside them. Colours were matched to the theme: the template in use is pink, the built-in Default template and Default consent policy are champagne, the add and start buttons are a soft mint, and lavender (the night sky's purple) replaces the old light blue, including link icons and the Strip Preview button.
+- **Reactions during Performance Mode:** only emote reactions wait out a performance now (they'd stop the dance). Chat and Moodles reactions keep going, also for the pieces Performance Mode takes off: **Reaction Sources > Performance Mode (chat and Moodles reactions only)**, on by default, just above Death.
+- **Custom titles** can use all of Honorific's 32 characters when they don't hold a placeholder ({#} and the new ones), and a yellow line says when a text is too long for its placeholders.
+- **Tips:** the explanations at the top of tabs and sections now sit in tidy info cards. Long ones show their first sentence with **Read more**, and each card has a × to hide it; **Show all tips again** (Settings > Interface) brings them back. The chat reactions advisory (Reactions tab) is a yellow card, open at first.
+- **Session recap:** "Sum up each strip session in chat when it ends" moved to Settings > Interface, next to the other chat message, and the Session Recap section is gone from the Lifetime Stats tab.
+- **Settings tab:** the /stripher panic command's "for emergencies" is now a (?) with what it does.
+
+### Fixed
+- **Reactions:** a "fully stripped" chat reaction no longer goes missing when the last step also has its own emote and chat reactions. Only 3 reactions could wait at once, so the last one queued was dropped.
+- **Strip Roulette:** the Who header now sits over its dropdown.
+- **Performance Mode** now stops when you redress yourself (the Redress button, the server info bar or /stripher redress).
+- **Strip Roulette:** when several rules match a roll, the one that strips you the most now wins (everything, then the most pieces), instead of the first one in the list. Redress rules only win when no strip rule matches.
+- **Reactions:** reactions that come from the same moment now play in order of how big the change is: any strip step first, then a piece coming off, then fully stripped (and the same for redressing). A full strip used to play "fully stripped" before the step's own reactions.
+
 ## 0.4.0
 
 ### New

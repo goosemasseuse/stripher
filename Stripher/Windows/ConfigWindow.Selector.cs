@@ -60,7 +60,9 @@ public sealed partial class ConfigWindow
         var filter = st.Filter.Trim();
 
         Action? apply  = null;
-        var     footer = ImGui.GetFrameHeight();
+        // The footer's buttons plus the spacing above them, so list and footer fill the panel exactly (0.5.0: it overflowed by
+        // that spacing, which gave the whole panel a scrollbar).
+        var     footer = ImGui.GetFrameHeightWithSpacing();
         if (ImGui.BeginChild("##list", new Vector2(0, -footer), true))
         {
             if (filter.Length > 0)

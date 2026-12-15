@@ -97,6 +97,10 @@ public sealed partial class StripController
         return v.Allowed;
     }
 
+    /// <summary> 0.5.0: <see cref="ConsentAllows"/> without saying anything when it blocks. </summary>
+    private bool ConsentQuietlyAllows(ConsentSettings section, Guid policyId, IPlayerCharacter? who)
+        => !section.Enforce || Consent == null || Consent.Allows(_config.Policy(policyId), who).Allowed;
+
     /// <summary> Whether damage may strip you now (every synced player nearby must pass the damage section's policy). Checked at most once a second. </summary>
     private bool DamageAllowed()
     {
@@ -320,6 +324,17 @@ public sealed partial class StripController
     public bool GamblingActive
         => Game != null;
 
+    /// <summary> 0.5.0: the running game was started by Autostart (a /random), not by a button or command, and ends with its game. </summary>
+    public bool GameAutostarted { get; private set; }
+
+    /// <summary>
+    /// 0.5.0: Strip Roulette's Autostart has it watching rolls in the background right now: no game was started (Deathstrip always comes
+    /// first), and nothing stops Gambling Mode. It doesn't show as a running game anywhere, except its title if you ask for that.
+    /// </summary>
+    public bool RouletteInBackground
+        => Game == null && !_previewing && GamblingInUse is { RouletteAutostart: true, RulesEnabled: true } g && g.Rules.Any(r => r.Enabled)
+         && _config is { GamblingEnabled: true, Enabled: true, Panicked: false };
+
     private DateTime _nextPerformanceStep;
 
     private StripTemplate TemplateInUse
@@ -421,27 +436,38 @@ public sealed partial class StripController
 
     /// <summary> Starts one Gambling Mode game (0.4.0: one at a time, so Deathstrip rolls never trigger Strip Roulette rules). </summary>
     public void StartGambling(GamblingGame game)
+        => StartGambling(game, autostarted: false);
+
+    /// <summary> 0.5.0: <paramref name="autostarted"/> games come from a /random (Autostart) and end with their game. </summary>
+    private bool StartGambling(GamblingGame game, bool autostarted)
     {
         if (GamblingActive)
-            return;
+            return false;
 
         if ((ModeBlocked("Gambling Mode", _config.GamblingEnabled) ?? GameBlockedText(game)) is { } why)
         {
-            Print(why);
-            return;
+            if (!autostarted)
+                Print(why);
+            return false;
         }
 
-        if (_config.LastGamblingGame != game)
+        if (!autostarted && _config.LastGamblingGame != game)
         {
             _config.LastGamblingGame = game;
             _config.Save();
         }
 
-        Game        = game;
-        _deathMax   = null;
-        _deathArmed = false;
+        Game            = game;
+        GameAutostarted = autostarted;
+        _deathMax       = null;
+        _deathArmed     = false;
+        _deathOpponent  = null;
         var g = GamblingInUse;
-        if (game == GamblingGame.Deathstrip)
+        if (autostarted)
+        {
+            Print($"{game.Name()} started by a /random (Autostart). It ends with the game; /stripher gamble stops it sooner.");
+        }
+        else if (game == GamblingGame.Deathstrip)
         {
             Print(g.Deathstrip.AutoStart
                 ? "Deathstrip started: a plain /random from you or your target starts a game. /stripher gamble stops it."
@@ -452,6 +478,8 @@ public sealed partial class StripController
             var rules = g.Rules.Count(r => r.Enabled);
             Print($"Strip Roulette started with {rules} rule{(rules == 1 ? "" : "s")}. /stripher gamble stops it.");
         }
+
+        return true;
     }
 
     /// <summary> Stops this game if it's the one running; otherwise stops the other one and starts this one. </summary>
@@ -477,9 +505,11 @@ public sealed partial class StripController
             return;
 
         var name = Game!.Value.Name();
-        Game        = null;
-        _deathMax   = null;
-        _deathArmed = false;
+        Game            = null;
+        GameAutostarted = false;
+        _deathMax       = null;
+        _deathArmed     = false;
+        _deathOpponent  = null;
         Print(reason == null ? $"{name} stopped." : $"{name} stopped: {reason}.");
     }
 
@@ -493,8 +523,10 @@ public sealed partial class StripController
 
     private void ScheduleNextPerformanceStep(PerformanceTiming p)
     {
-        var jitter = p.JitterSeconds > 0 ? _random.Next(-p.JitterSeconds, p.JitterSeconds + 1) : 0;
-        _nextPerformanceStep = DateTime.UtcNow.AddSeconds(Math.Max(PerformanceTiming.MinIntervalSeconds, p.IntervalSeconds + jitter));
+        // Picked evenly between the shortest and longest wait, so a +/- bigger than the interval
+        // doesn't pile its short end onto the minimum wait.
+        var (min, max) = p.WaitRange;
+        _nextPerformanceStep = DateTime.UtcNow.AddSeconds(_random.Next(min, max + 1));
     }
 
     /// <summary> Seconds a dance keeps its timing after a piece came off, since the redraw can stop the emote. </summary>
@@ -601,6 +633,11 @@ public sealed partial class StripController
             return;
         }
 
+        // 0.5.0: an autostarted Deathstrip ends with its game, also when the game is left alone for 10 minutes.
+        if (Game == GamblingGame.Deathstrip && GameAutostarted && (_deathMax == null && !_deathArmed
+             || (DateTime.UtcNow - _deathLastRoll).TotalMinutes >= DeathstripIdleMinutes))
+            StopGambling("the game is over");
+
         if (!PerformanceActive)
             return;
 
@@ -623,6 +660,12 @@ public sealed partial class StripController
     private bool _deathArmed;
 
     private DateTime _deathLastRoll;
+
+    /// <summary> A game left alone this long is over. </summary>
+    private const double DeathstripIdleMinutes = 10;
+
+    /// <summary> 0.5.0: the name of who you're playing the Deathstrip game against (your target when they rolled), for the title. </summary>
+    private string? _deathOpponent;
 
     /// <summary> 0.4.0: your target rolled in a Deathstrip game and it's your turn (out of this number). </summary>
     public event Action<int, DeathstripSettings>? DeathstripOpponentRolled;
@@ -693,12 +736,18 @@ public sealed partial class StripController
     /// </summary>
     public void OnRoll(int roll, int? max, bool mine, IPlayerCharacter? who)
     {
-        if (!GamblingActive || _previewing || !_config.GamblingEnabled || !_config.Enabled || _config.Panicked || Paused?.Invoke() == true
+        if (_previewing || !_config.GamblingEnabled || !_config.Enabled || _config.Panicked || Paused?.Invoke() == true
          || _objects.LocalPlayer is not { } player)
             return;
 
         var g    = GamblingInUse;
         var name = mine ? "You" : who?.Name.TextValue ?? "Someone";
+
+        // 0.5.0: Deathstrip's Autostart comes first. While no game was started with a button or command (Strip Roulette may be
+        // running in the background), a plain /random by you or your target starts a Deathstrip session with this roll.
+        if (TryAutostartDeathstrip(g, player, roll, max, mine, who, name))
+            return;
+
         if (Game == GamblingGame.Deathstrip)
         {
             if (g.Deathstrip.Enabled)
@@ -706,20 +755,58 @@ public sealed partial class StripController
             return;
         }
 
+        // 0.5.0: Strip Roulette's Autostart: its rules count in the background while no game runs.
+        if (Game == null && !RouletteInBackground)
+            return;
+
         if (!g.RulesEnabled)
             return;
 
-        foreach (var rule in g.Rules.Where(r => r.Enabled && r.Counts(mine) && r.Matches(roll)))
+        // 0.5.0: when several rules match, the one that strips you the most wins (everything, then the most pieces; redress rules
+        // come after every strip rule, the smallest redress first). Equal rules go by their order in the list.
+        var matches = g.Rules.Where(r => r.Enabled && r.Counts(mine) && r.Matches(roll)).OrderByDescending(r => r.Strength).ToList();
+        if (matches.Count > 0)
         {
-            if (!mine && !ConsentAllows(g.RollConsent, rule.PolicyId, who, "a dice roll"))
+            // The strongest rule the roller's consent allows; if none, the strongest one says why it was blocked.
+            var rule = mine ? matches[0] : matches.FirstOrDefault(r => ConsentQuietlyAllows(g.RollConsent, r.PolicyId, who));
+            if (rule == null)
+            {
+                ConsentAllows(g.RollConsent, matches[0].PolicyId, who, "a dice roll");
                 return;
+            }
 
             ApplyDiceOutcome(player, rule.Redress, rule.Everything, rule.Pieces, $"{name} rolled {roll}");
             return;
         }
 
-        if (_config.ChatFeedback && g.Rules.Any(r => r.Enabled && r.Counts(mine)))
+        if (_config.ChatFeedback && Game != null && g.Rules.Any(r => r.Enabled && r.Counts(mine)))
             Print($"{name} rolled {roll}: no Strip Roulette rule matches.");
+    }
+
+    /// <summary>
+    /// 0.5.0: with Deathstrip's Autostart on, a plain /random by you or your target starts a Deathstrip session (and its first game)
+    /// when no game runs, or only Strip Roulette in the background does. A game started with a button or command is left alone.
+    /// </summary>
+    private bool TryAutostartDeathstrip(GamblingSettings g, IPlayerCharacter player, int roll, int? max, bool mine, IPlayerCharacter? who,
+        string name)
+    {
+        if (Game != null || max != null || !g.Deathstrip.Enabled || !g.Deathstrip.SessionAutostart)
+            return false;
+
+        var target = CurrentTarget?.Invoke();
+        if (!mine && (who == null || target == null || who.GameObjectId != target.GameObjectId))
+            return false;
+
+        if (!StartGambling(GamblingGame.Deathstrip, autostarted: true))
+            return false;
+
+        _deathArmed = true;
+        if (OnDeathstripRoll(g, player, roll, max, mine, who, name))
+            return true;
+
+        // Consent blocked the game: back to the background.
+        StopGambling("the game didn't start");
+        return true;
     }
 
     /// <summary> Handles a roll that's part of a Deathstrip game (true), or leaves it to the roll rules (false). </summary>
@@ -732,7 +819,7 @@ public sealed partial class StripController
             return false;
 
         // A game left alone for 10 minutes is over.
-        if (_deathMax != null && (DateTime.UtcNow - _deathLastRoll).TotalMinutes >= 10)
+        if (_deathMax != null && (DateTime.UtcNow - _deathLastRoll).TotalMinutes >= DeathstripIdleMinutes)
             _deathMax = null;
 
         var continues = _deathMax is { } limit && max == limit;
@@ -745,6 +832,8 @@ public sealed partial class StripController
 
         _deathLastRoll = DateTime.UtcNow;
         _deathArmed    = false;
+        if (opponent)
+            _deathOpponent = who!.Name.TextValue;
         if (roll > 1)
         {
             _deathMax = roll;
@@ -760,16 +849,18 @@ public sealed partial class StripController
         if (!mine)
         {
             Print($"Deathstrip: {name} rolled a 1 and lost. You won!");
-            return true;
         }
-
-        if (d.StripOnMyOne)
+        else if (d.StripOnMyOne)
         {
             DeathstripLost?.Invoke(d);
             ApplyDiceOutcome(player, false, d.Everything, d.Pieces, "Deathstrip: you rolled a 1 and lost");
         }
         else
             Print("Deathstrip: you rolled a 1 and lost.");
+
+        // 0.5.0: an autostarted session ends with its game, so Strip Roulette (in the background) and Autostart watch again.
+        if (GameAutostarted)
+            StopGambling("the game is over");
         return true;
     }
 

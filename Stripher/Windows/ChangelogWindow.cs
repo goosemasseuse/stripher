@@ -13,11 +13,29 @@ namespace Stripher.Windows;
 /// </summary>
 public sealed class ChangelogWindow : Window
 {
-    public const string Version = "0.4.0";
+    public const string Version = "0.5.0";
 
     private static readonly (string Heading, string[] Lines)[] Sections =
     [
-        ("New",
+        ("New in 0.5.0",
+        [
+            "Gambling Autostart: turn on Enable Autostart for Deathstrip and a plain /random command by you or your target can now immediately start a game without needing to manually enter gambling mode. Turn it on for Strip Roulette and it will run in the background, its rules can strip you at any time as long as a Deathstrip is not engaged. Deathstrip always takes over from Strip Roulette (Modes tab).",
+            "Moodle Reactions: apply, stack up, lower or remove your Moodles or presets as you strip and redress, even during Performance Mode (Reactions tab).",
+            "Mode Titles: showcase Performance or Gambling Mode titles like \"Stripping in 5 minutes\", \"Playing Deathstrip with Foxxy\", \"Playing Strip Roulette\" or \"Roll under 500 to strip me!\" as your title while a mode runs (Titles tab).",
+            "A fresh new look: Stripher now has a very pretty main theme! Though currently overriden by the Christmas theme, you can always check it out by turning off the seasonal theme or waiting for Christmas to be over lol (Settings > Interface).",
+            "A festive Christmas theme: from 1st to 31st December, Stripher gets festive with snowy night skies and cozy fairy lights bringing Christmas joy to your every day stripping needs! Pick your own days or turn it off (Settings > Interface).",
+        ]),
+        ("Changed and Fixed in 0.5.0",
+        [
+            "Tips: improved the look, feel and functionality of help tooltips at the top of tabs and sections which are now tidy expandable and closable info cards. You can show them all up again in Settings (Settings > Interface > Show all tips again).",
+            "Performance Mode: removed the underlying hidden 3 second minimum, pieces can now come off as often as once a second, and the performance mode countdown shows minutes and seconds. A jitter band (+/-) bigger than the wait now only cuts off the short end (10s +/- 30s waits 1 to 40 seconds).",
+            "Reactions: chat reactions now keep going during Performance Mode (only emote reactions wait, so your dance isn't interrupted).",
+            "Reactions: a \"fully stripped\" chat reaction no longer goes missing after the last step's own reactions, and reactions can be set as little as 1 second apart.",            
+            "Custom titles can use all 32 characters when they don't hold a placeholder.",
+            "Strip Roulette: when several rules match a roll, the one that strips you the most wins.",
+            "Reactions: reactions triggered at the same time now play in order, any strip step first, then full gear pieces, then fully stripped.",
+        ]),
+        ("New in 0.4.0",
         [
             "Performance Mode: made for stripteases, started from the Perform button. Configure Emotes that can trigger or drive Performance stripping on their own timing or use the \"No Emote\" mode as a plain timer, stripping whilst doing whatever you want (Modes tab).",
             "Gambling Mode: Introducing Deathstrip and Strip Roulette! Deathstrip is a deathroll against the player you're targeting where rolling a 1 strips you. It can optionally roll for you with a bit of flavour text. Strip Roulette strips or redresses you when rolls land on your pre-configred numbers or ranges (Modes tab).",
@@ -30,7 +48,7 @@ public sealed class ChangelogWindow : Window
             "Global Strip Method Toggles: turn damage, emote and gil stripping, Performance Mode and Gambling Mode on or off on their own (Settings tab > General).",
             "Quick Stats Button: open or close the quick stats window from the Stripher window's title bar.",
         ]),
-        ("Changed",
+        ("Changed in 0.4.0",
         [
             "New Tab Names and Order: Thresholds is now Triggers (with Damage, Emote and Gil Triggers sections), Strip Order Templates is now Strip Templates, and Lifetime Stats sits on its own at the right.",
             "Content & Jobs Tab: Content Types and Job Types are now sections of one tab.",
@@ -60,11 +78,37 @@ public sealed class ChangelogWindow : Window
     {
         var viewport = ImGui.GetMainViewport();
         ImGui.SetNextWindowPos(viewport.Pos + viewport.Size / 2, ImGuiCond.Appearing, new Vector2(0.5f, 0.5f));
+        ThemePalette.Update(_plugin.Configuration);
+        _theme.Push();
         base.PreDraw();
+    }
+
+    /// <summary> 0.5.0: the main window's theme (pink, or Christmas), with its sky behind the logo. </summary>
+    private readonly StripherTheme _theme = new();
+
+    public override void PostDraw()
+    {
+        _theme.Pop();
+        base.PostDraw();
+    }
+
+    /// <summary> The theme's sky across the top of the window, fading out under the logo, over the faint dot grid. </summary>
+    private static void DrawBackdrop()
+    {
+        ConfigWindow.DrawDotGrid();
+        var pos = ImGui.GetWindowPos();
+        var w   = ImGui.GetWindowSize().X;
+        var top = pos.Y + ImGui.GetFrameHeight();
+        var h   = Math.Min(200 * ImGuiHelpers.GlobalScale, ImGui.GetWindowSize().Y * 0.45f);
+        var dl  = ImGui.GetWindowDrawList();
+        dl.PushClipRect(new Vector2(pos.X, top), new Vector2(pos.X + w, top + h), false);
+        ConfigWindow.DrawNightSky(dl, new Vector2(pos.X, top), new Vector2(pos.X + w, top + h), 0f);
+        dl.PopClipRect();
     }
 
     public override void Draw()
     {
+        DrawBackdrop();
         var buttonHeight = ImGui.GetFrameHeightWithSpacing() + ImGui.GetStyle().ItemSpacing.Y;
         if (ImGui.BeginChild("##changes", new Vector2(0, -buttonHeight), false))
         {
@@ -72,7 +116,7 @@ public sealed class ChangelogWindow : Window
             ImGui.PushTextWrapPos(0);
             foreach (var (heading, lines) in Sections)
             {
-                ImGui.TextColored(new Vector4(0.6f, 0.8f, 1f, 1f), heading);
+                ImGui.TextColored(ThemePalette.Current.Secondary, heading);
                 foreach (var line in lines)
                 {
                     ImGui.Bullet();
@@ -88,7 +132,10 @@ public sealed class ChangelogWindow : Window
 
         ImGui.EndChild();
         ImGui.Separator();
-        if (ImGui.Button("Okay", new Vector2(120 * ImGuiHelpers.GlobalScale, 0)))
+        ImGui.PushStyleColor(ImGuiCol.Text, ThemePalette.Current.Go);
+        var okay = ImGui.Button("Okay", new Vector2(120 * ImGuiHelpers.GlobalScale, 0));
+        ImGui.PopStyleColor();
+        if (okay)
             IsOpen = false;
     }
 

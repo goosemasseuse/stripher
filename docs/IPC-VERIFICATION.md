@@ -100,7 +100,21 @@ Stripher calls the IPC through Dalamud's raw call gates (`IDalamudPluginInterfac
 | Current dance | `Character.EmoteController.EmoteId`, `IsInEmoteLoop()`, `IsEmoting()`. | FFXIVClientStructs |
 | Reactions | `UIModule.ProcessChatBoxEntry` with a `Utf8String` sanitized by `SanitizeString`. | FFXIVClientStructs |
 
+## Moodles (Moodles reactions, 0.5.0)
+
+Checked against kawaii/Moodles (`IPCProcessor.cs`, `IPCTypedef.cs`, `MyStatusManager.cs`, commit f4b7578, IPC `Version()` = 4). EzIPC registers each method as `Moodles.<MethodName>`.
+
+- `Moodles.Version` → `int` (4). Used to see whether Moodles is there.
+- `Moodles.GetRegisteredMoodlesV2` → `List<(Guid ID, uint IconID, string FullPath, string Title)>` and `Moodles.GetRegisteredProfilesV2` → `List<(Guid ID, string FullPath)>`: your saved Moodles and presets, for the dropdown.
+- `Moodles.AddOrUpdateMoodleByPtrV2(Guid, nint)`: applies a saved Moodle, or applies it again. On a Moodle with the `StacksIncrease` modifier, a re-apply adds its `StackSteps` (capped, roll-over and chains handled by Moodles). Refused when Moodles' "Allow other plugins apply Moodles." (`AllowRemoteApply`, on by default) is off.
+- `Moodles.ApplyPresetByPtrV2(Guid, nint)`: applies a preset. Presets are removed with `Moodles.GetPresetInfoV2(Guid)` (its Moodles' ids) and `Moodles.RemoveMoodlesByPtrV2(List<Guid>, nint)`, which skips sticky (`Persistent`) Moodles.
+- No call lowers a stack. Stripher reads your Moodle with `Moodles.GetClientStatusManagerInfoV2` (`List<MoodlesStatusInfo>`) and sends it back with `Stacks - 1`, `StacksIncrease` cleared and `PersistExpireTime` set (so the timer stays and the stacks don't go up) through `Moodles.AddOrUpdateMoodleByDataByPtrV2(MoodlesStatusInfo, nint)`. That call also needs `Utils.CheckWhitelistGlobal`: "Allow applying moodles from everyone." (`BroadcastAllowAll`), or "...from party members." with you (`Name@World`, the applier Stripher sends) in the party. Off by default, so Stripher checks the stack count afterwards and otherwise removes the Moodle and applies it again until it's one stack less.
+- Moodles' settings are read from `pluginConfigs/Moodles/DefaultConfig.json` (ECommons `EzConfig.DefaultConfigurationFileName`), only for the Reactions tab's advice and to pick how to lower a stack.
+- `MoodlesStatusInfo` is a 16-field value tuple with Moodles' own enums; Stripher declares the same tuple with its own copies of the enums (same numbers), and Dalamud converts between the two through JSON.
+
 ## Not verifiable from source (needs an in-game test)
+
+- Moodles: that Dalamud converts the `MoodlesStatusInfo` tuple between Moodles' and Stripher's enum types both ways (reading your Moodles, and lowering a stack).
 
 - 0.4.0 (round 4): the house and district detected inside and outside houses (including when the indoor house id needs `GetOriginalHouseTerritoryTypeId`); that `EmoteController.EmoteId` reports looping dances and the 10 second grace covers the redraw; that Deathstrip reads the limit from 3887 and follows your target; that the Lifetime Stats tab sits flush right at any window width; that `EmoteTextType` 0 means emote messages are hidden; that the automatic Deathstrip roll and flavour line are sent in the right order, and the losing line before the strip.
 - 0.4.0: that the roll is the first number parameter of log messages 856 and 3887 for your own and other players' rolls; that `TradePartnerEntityId` is set while the trade window is open; that reactions are sent as typed; that 1.5 seconds after the last outfit change is enough for the redraw to finish before an emote reaction plays; that the invisible spacer tab puts Lifetime Stats at the right edge at every UI scale.

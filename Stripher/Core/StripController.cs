@@ -182,6 +182,9 @@ public sealed partial class StripController : IDisposable
 
     public void CommandRedress()
     {
+        // 0.5.0: redressing yourself (button, server info bar or /stripher redress) ends the performance too.
+        StopPerformance("you redressed");
+
         if (_pending != null)
         {
             _pending = null;
@@ -926,7 +929,7 @@ public sealed partial class StripController : IDisposable
         _shownTitle     = null;
         _queuedTitle    = null;
         _permanentShown = null;
-        if (_objects.LocalPlayer is { } p && PermanentTitleText() == null)
+        if (_objects.LocalPlayer is { } p && StandingTitle() == null)
             Honorific?.ClearTitle(p.ObjectIndex);
     }
 
@@ -949,15 +952,59 @@ public sealed partial class StripController : IDisposable
     private string? PermanentTitleText()
         => _config.PermanentTitles.Text(CurrentRecords);
 
-    /// <summary> While no temporary title shows, keeps the permanent title (Titles tab) up to date, or takes it away when it's unticked. </summary>
+    /// <summary>
+    /// The title that shows while no temporary title does: a Mode Title while its mode runs (0.5.0), otherwise the Permanent Title.
+    /// Null when neither is ticked.
+    /// </summary>
+    private (string Text, TitlePosition Position, System.Numerics.Vector3? Color, System.Numerics.Vector3? Glow)? StandingTitle()
+    {
+        var m = _config.ModeTitles;
+        if (ModeTitleText() is { } mode)
+            return (mode, m.Position, m.Color, m.Glow);
+
+        var p = _config.PermanentTitles;
+        return PermanentTitleText() is { } text ? (text, p.Position, p.Color, p.Glow) : null;
+    }
+
+    /// <summary> 0.5.0: what this mode title says right now, for the Titles tab's preview too. Null when it doesn't show. </summary>
+    public string? ModeTitleText(ModeTitleKind? only = null)
+    {
+        var m = _config.ModeTitles;
+        bool Wants(ModeTitleKind kind)
+            => (only == null || only == kind) && m.Shows(kind);
+
+        if (Game == GamblingGame.Deathstrip && Wants(ModeTitleKind.Deathstrip))
+            return m.DeathstripText(DeathstripOpponentName);
+
+        if (PerformanceNextIn is { } next && Wants(ModeTitleKind.Performance))
+            return m.PerformanceText(next);
+
+        var g = GamblingInUse;
+        if (Game == GamblingGame.Roulette || RouletteInBackground && g.RouletteBackgroundTitle && !IsFullyStripped)
+        {
+            if (Wants(ModeTitleKind.RouletteRule) && g.TitleRule is { } rule)
+                return m.RouletteRuleText(rule);
+            if (Wants(ModeTitleKind.Roulette))
+                return m.RouletteText();
+        }
+
+        return null;
+    }
+
+    /// <summary> Who you're playing Deathstrip against: who last rolled in the game as your target, or your target now. </summary>
+    private string? DeathstripOpponentName
+        => _deathOpponent ?? (CurrentTarget?.Invoke() is IPlayerCharacter t ? t.Name.TextValue : null);
+
+    /// <summary>
+    /// While no temporary title shows, keeps the standing title up to date: a Mode Title while its mode runs, otherwise the permanent
+    /// title (Titles tab), or takes it away when neither is ticked. Only a changed text is sent, so mode titles change in steps.
+    /// </summary>
     private void SyncPermanentTitle(int objectIndex)
     {
         if (Honorific == null || _titleUntil != null)
             return;
 
-        var p    = _config.PermanentTitles;
-        var text = PermanentTitleText();
-        if (text == null)
+        if (StandingTitle() is not { } t)
         {
             if (_permanentShown != null)
                 Honorific.ClearTitle(objectIndex);
@@ -965,11 +1012,11 @@ public sealed partial class StripController : IDisposable
             return;
         }
 
-        var key = $"{text}|{p.Position}|{p.Color}|{p.Glow}";
+        var key = $"{t.Text}|{t.Position}|{t.Color}|{t.Glow}";
         if (key == _permanentShown)
             return;
 
-        if (Honorific.SetTitle(objectIndex, text, p.Position == TitlePosition.Above, p.Color, p.Glow))
+        if (Honorific.SetTitle(objectIndex, t.Text, t.Position == TitlePosition.Above, t.Color, t.Glow))
             _permanentShown = key;
     }
 

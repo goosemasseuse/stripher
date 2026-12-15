@@ -422,8 +422,12 @@ public class PermanentTitleSettings
     /// <summary> The longest a record can become in a title: shortened numbers are at most 6 characters ("999.9B", "12.3T"). </summary>
     public const int LongestShortNumber = 6;
 
-    /// <summary> A custom text can be this long ({#} included), so the title always fits Honorific's 32 with any record, shortened if need be. </summary>
+    /// <summary> A custom text with {#} can be this long ({#} included), so the title always fits Honorific's 32 with any record, shortened if need be. </summary>
     public const int MaxTextLength = TitleStyle.MaxTitleLength - LongestShortNumber + 3; // "{#}" is 3 characters
+
+    /// <summary> 0.5.0: how long this custom text can be: <see cref="MaxTextLength"/> with {#} in it, Honorific's 32 without. </summary>
+    public static int MaxLength(string? text)
+        => TitleLimit.For(text, (TitleStyle.CountPlaceholder, LongestShortNumber));
 
     public static string DefaultText(Stripher.Core.RecordKind kind)
         => kind switch
@@ -563,7 +567,7 @@ public class PermanentTitleSettings
         foreach (var kind in Enum.GetValues<Stripher.Core.RecordKind>())
         {
             var text = Custom(kind).Text ?? DefaultText(kind);
-            SetCustom(kind, text: text.Length > MaxTextLength ? text[..MaxTextLength] : text);
+            SetCustom(kind, text: text.Length > TitleStyle.MaxTitleLength ? text[..TitleStyle.MaxTitleLength] : text);
         }
 
         if (Showing is { } s && !Enum.IsDefined(s))
@@ -602,6 +606,10 @@ public abstract class TitleStyle
     /// <summary> A custom countdown title can be this long, so it still fits once {#} becomes the longest number. </summary>
     public static int MaxCountTitleLength(TitleUnit unit)
         => MaxTitleLength - LongestCount(unit).Length + CountPlaceholder.Length;
+
+    /// <summary> 0.5.0: how long this custom countdown can be: <see cref="MaxCountTitleLength"/> with {#} in it, Honorific's 32 without. </summary>
+    public static int MaxCountTitleLength(TitleUnit unit, string? text)
+        => TitleLimit.For(text, (CountPlaceholder, LongestCount(unit).Length));
 
     public const int DefaultTitleSeconds = 5;
     public const int MaxTitleSeconds     = 3600;
@@ -766,12 +774,13 @@ public abstract class TitleStyle
         // 0.2.0 saved its default countdown text, "Strip in {#} Turns", in the text box: it becomes the new default.
         if (CustomCountTitle == OldDefaultCountTitle)
             CustomCountTitle = DefaultCountTitle();
-        if (CustomCountTitle.Length > MaxCountTitleLength(TitleUnit.Turns))
-            CustomCountTitle = CustomCountTitle[..MaxCountTitleLength(TitleUnit.Turns)];
-        if (CustomHpTitle.Length > MaxCountTitleLength(TitleUnit.Hp))
-            CustomHpTitle = CustomHpTitle[..MaxCountTitleLength(TitleUnit.Hp)];
-        if (CustomGilTitle.Length > MaxCountTitleLength(TitleUnit.Gil))
-            CustomGilTitle = CustomGilTitle[..MaxCountTitleLength(TitleUnit.Gil)];
+        // 0.5.0: a text without {#} can use all of Honorific's 32 characters.
+        if (CustomCountTitle.Length > MaxTitleLength)
+            CustomCountTitle = CustomCountTitle[..MaxTitleLength];
+        if (CustomHpTitle.Length > MaxTitleLength)
+            CustomHpTitle = CustomHpTitle[..MaxTitleLength];
+        if (CustomGilTitle.Length > MaxTitleLength)
+            CustomGilTitle = CustomGilTitle[..MaxTitleLength];
         if (CustomDoneTitle.Length > MaxTitleLength)
             CustomDoneTitle = CustomDoneTitle[..MaxTitleLength];
     }
@@ -1726,6 +1735,9 @@ public class Configuration : IPluginConfiguration
     /// <summary> The Titles tab's Permanent Titles. Not per template. </summary>
     public PermanentTitleSettings PermanentTitles { get; set; } = new();
 
+    /// <summary> The Titles tab's Mode Titles (0.5.0). Not per template. </summary>
+    public ModeTitleSettings ModeTitles { get; set; } = new();
+
     /// <summary> Consent tab (0.4.0): the policies, the Default one first. </summary>
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<ConsentPolicy> ConsentPolicies { get; set; } = [ConsentPolicy.NewDefault()];
@@ -1768,14 +1780,39 @@ public class Configuration : IPluginConfiguration
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<Stripher.Core.ReactionSource> ReactionSourcesOff { get; set; } = [];
 
-    public bool ReactsTo(Stripher.Core.ReactionSource source)
-        => source != Stripher.Core.ReactionSource.Performance && !(ReactionSourcesOff?.Contains(source) ?? false);
+    /// <summary>
+    /// Whether reactions may follow what this source did. Performance Mode never sets off emote reactions (they'd stop the dance);
+    /// 0.5.0: chat and Moodles reactions (<paramref name="emote"/> false) can follow it, on by default.
+    /// </summary>
+    public bool ReactsTo(Stripher.Core.ReactionSource source, bool emote = false)
+        => !(emote && source == Stripher.Core.ReactionSource.Performance) && !(ReactionSourcesOff?.Contains(source) ?? false);
 
     public ReactionSet ReactionsFor(StripTemplate t)
         => t.UseDefaultReactions ? Reactions : t.Reactions;
 
+    /// <summary> 0.5.0: the Christmas theme (snowy sky, red and green) on the days below, both included. Settings > Interface. </summary>
+    public bool ChristmasTheme { get; set; } = true;
+
+    public int ChristmasFromMonth { get; set; } = 12;
+    public int ChristmasFromDay { get; set; } = 1;
+    public int ChristmasToMonth { get; set; } = 12;
+    public int ChristmasToDay { get; set; } = 31;
+
+    /// <summary> Whether <paramref name="date"/> falls in the Christmas days. A range can wrap round New Year (20 December to 6 January). </summary>
+    public bool InChristmasRange(DateTime date)
+    {
+        var today = date.Month * 100 + date.Day;
+        var from  = ChristmasFromMonth * 100 + ChristmasFromDay;
+        var to    = ChristmasToMonth * 100 + ChristmasToDay;
+        return from <= to ? today >= from && today <= to : today >= from || today <= to;
+    }
+
     /// <summary> When a session ends, sum it up in chat (Lifetime Stats tab, 0.4.0). </summary>
     public bool SessionRecap { get; set; } = true;
+
+    /// <summary> 0.5.0: the info cards (intro texts at the top of tabs and sections) closed with their ×. Settings > Interface shows them again. </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public HashSet<string> HiddenTips { get; set; } = [];
 
     /// <summary> Say in chat when a consent policy blocks something (0.4.0). </summary>
     public bool ConsentChatFeedback { get; set; } = true;
@@ -2181,6 +2218,8 @@ public class Configuration : IPluginConfiguration
         Titles.Normalize();
         PermanentTitles ??= new PermanentTitleSettings();
         PermanentTitles.Normalize();
+        ModeTitles ??= new ModeTitleSettings();
+        ModeTitles.Normalize();
         NormalizeConsent();
     }
 

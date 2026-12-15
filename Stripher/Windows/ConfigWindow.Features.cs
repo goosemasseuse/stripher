@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -17,10 +18,8 @@ public sealed partial class ConfigWindow
     private void DrawModesTab()
     {
         var changed = false;
-        ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("Modes are player controller social stripping functions, for stripteases and dice games. Each mode only runs after you start it with it's corresponding button, "
+        InfoCard("modes", "Modes are player controlled social stripping functions, for stripteases and dice games. Each mode only runs after you start it with its corresponding button, "
           + "and stops by itself once you're fully stripped. Templates can have their own settings for either. You can use the Quick Stats Window for easy access to Mode buttons.");
-        ImGui.PopTextWrapPos();
         ImGui.Spacing();
 
         var active = _config.ActiveTemplate;
@@ -85,7 +84,7 @@ public sealed partial class ConfigWindow
             {
                 ImGui.SameLine();
                 ImGui.AlignTextToFramePadding();
-                ImGui.TextColored(Pink, $"{(c.PerformanceFollowing is { } f && f != "no emote" ? $"{f}: " : string.Empty)}next piece in {next:0}s");
+                ImGui.TextColored(Pink, $"{(c.PerformanceFollowing is { } f && f != "no emote" ? $"{f}: " : string.Empty)}next piece in {PerformanceTiming.CountdownText(next)}");
             }
             else if (performance && c.PerformanceWaiting)
             {
@@ -103,7 +102,7 @@ public sealed partial class ConfigWindow
                 {
                     var why = c.ModeBlockedText(false) ?? c.GameBlockedText(game);
                     ImGui.BeginDisabled(why != null);
-                    ImGui.PushStyleColor(ImGuiCol.Text, Green);
+                    ImGui.PushStyleColor(ImGuiCol.Text, Mint);
                     var go = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Play, $" Start {game.Name()}##start{game}");
                     ImGui.PopStyleColor();
                     ImGui.EndDisabled();
@@ -123,7 +122,7 @@ public sealed partial class ConfigWindow
             {
                 var why = c.ModeBlockedText(true) ?? c.StyleBlockedText(style);
                 ImGui.BeginDisabled(why != null);
-                ImGui.PushStyleColor(ImGuiCol.Text, Green);
+                ImGui.PushStyleColor(ImGuiCol.Text, Mint);
                 var go = ImGuiComponents.IconButtonWithText(style.Icon(), $" Start {style.Name()}##start{style}");
                 ImGui.PopStyleColor();
                 ImGui.EndDisabled();
@@ -144,13 +143,11 @@ public sealed partial class ConfigWindow
         var changed = false;
         var scale   = ImGuiHelpers.GlobalScale;
         ImGui.PushID(id);
-        ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("Perform has two sub-modes. \"With Emote\" follows your configured emotes, stripping only whilst you are performing one of these emotes. " +
+        InfoCard("performance", "Perform has two sub-modes. \"With Emote\" follows your configured emotes, stripping only whilst you are performing one of these emotes. " +
             "\"No Emote\" is a plain timer using the \"No emote\" timing settings, regardless of what emotes you perform. "
           + "With \"No emote\" turned off, the Perform button starts directly in \"With Emote\" mode.");
-        ImGui.PopTextWrapPos();
 
-        ImGui.PushStyleColor(ImGuiCol.Text, Green);
+        ImGui.PushStyleColor(ImGuiCol.Text, Mint);
         var add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Dance##addDance");
         ImGui.PopStyleColor();
         if (add)
@@ -185,7 +182,9 @@ public sealed partial class ConfigWindow
             ImGui.TableNextColumn();
             ImGui.TextDisabled("+/-");
             Help("With +/- above 0, each wait is picked at random within that much of it, so it's harder to predict.\n"
-              + $"The wait is never shorter than {PerformanceTiming.MinIntervalSeconds} seconds, and the +/- is always less than the wait.");
+              + "For example 30 seconds +/- 5 seconds waits anywhere from 25 to 35 seconds. 0 keeps every wait the same.\n"
+              + $"A wait is never shorter than {PerformanceTiming.MinIntervalSeconds} second, so a +/- bigger than the wait only cuts off the short end:\n"
+              + "with 10 seconds +/- 30 seconds, each wait is anywhere from 1 to 40 seconds.");
             ImGui.TableNextColumn();
 
             // The No emote row.
@@ -329,6 +328,7 @@ public sealed partial class ConfigWindow
     private bool DrawRollRules(GamblingSettings g)
     {
         var changed = false;
+        var titleRuleLost = false;
         var scale   = ImGuiHelpers.GlobalScale;
         var on      = g.RulesEnabled;
         if (ImGui.Checkbox("Enabled##rulesOn", ref on))
@@ -343,22 +343,55 @@ public sealed partial class ConfigWindow
           + "Deathstrip and Strip Roulette are separate games: the Gamble button asks which one to play.");
 
         ImGui.BeginDisabled(!g.RulesEnabled);
-        ImGui.PushStyleColor(ImGuiCol.Text, Green);
-        var add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Rule##addRollRule");
-        ImGui.PopStyleColor();
+        var autostart = g.RouletteAutostart;
+        if (ImGui.Checkbox("Enable Autostart##rouletteAutostart", ref autostart))
+        {
+            g.RouletteAutostart = autostart;
+            changed             = true;
+        }
+
+        Help("Off by default. On: Strip Roulette runs in the background whenever no game was started, so its rules can strip\n"
+          + "or redress you at any time, the way emotes can. It doesn't show as a running game anywhere.\n"
+          + "Deathstrip always comes first: while it runs, these rules wait, and with Deathstrip's Autostart on,\n"
+          + "a plain /random by you or your target starts Deathstrip instead.\n"
+          + "A game started with its button or command runs as before, until you stop it.");
+
+        ImGui.Indent();
+        ImGui.BeginDisabled(!g.RouletteAutostart);
+        var bgTitle = g.RouletteBackgroundTitle;
+        if (ImGui.Checkbox("Show temporary title even when running in the background (autostart)##rouletteBgTitle", ref bgTitle))
+        {
+            g.RouletteBackgroundTitle = bgTitle;
+            changed                   = true;
+        }
+
+        ImGui.EndDisabled();
+        Help("Off by default: the Strip Roulette titles (Titles tab > Mode Titles) only show while you play it from its button.\n"
+          + "On: they also show while Strip Roulette runs in the background.");
+        ImGui.Unindent();
+        bool add;
+        if (g.Rules.Count == 0)
+            add = EmptyState("rollRules", FontAwesomeIcon.Dice, "No Strip Roulette rules yet. A rule says which rolls take pieces off or put them back on.", "Add your first rule");
+        else
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Mint);
+            add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Rule##addRollRule");
+            ImGui.PopStyleColor();
+        }
         if (add)
         {
             g.Rules.Add(new RollRule { PolicyId = g.RollConsent.PolicyId });
             changed = true;
         }
 
-        if (g.Rules.Count > 0 && ImGui.BeginTable("##rollRules", 11, ImGuiTableFlags.SizingFixedFit))
+        if (g.Rules.Count > 0 && ImGui.BeginTable("##rollRules", 12, ImGuiTableFlags.SizingFixedFit))
         {
-            // 0.4.0: column headers.
+            // 0.4.0: column headers. 0.5.0: "When" has its own column, so "Who" sits over its dropdown.
             ImGui.TableNextRow();
             ImGui.TableNextColumn();
             ImGui.TableNextColumn();
             ImGui.TextDisabled("On");
+            ImGui.TableNextColumn();
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Who");
             ImGui.TableNextColumn();
@@ -369,9 +402,11 @@ public sealed partial class ConfigWindow
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Then");
             ImGui.TableNextColumn();
-            ImGui.TextDisabled("Amount");
-            ImGui.TableNextColumn();
             ImGui.TextDisabled("Pieces");
+            ImGui.TableNextColumn();
+            ImGui.TextDisabled("Title");
+            Help("The rule the \"Roll under 500 to strip me!\" title shows (Titles tab > Mode Titles). Only one rule can be ticked,\n"
+              + "and only a strip rule for anyone's or someone else's rolls. Once you tick one yourself, Stripher never picks one for you.");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Consent");
             Help("The consent policy for other players' rolls (when the section enforces consent).");
@@ -411,10 +446,12 @@ public sealed partial class ConfigWindow
                 ImGui.TableNextColumn();
                 ImGui.AlignTextToFramePadding();
                 ImGui.TextUnformatted("When");
-                ImGui.SameLine();
+                ImGui.TableNextColumn();
                 ImGui.SetNextItemWidth(whoW);
                 changed |= EnumCombo("##who", r.Who, v => r.Who = v,
                     v => v == RollWho.Me ? "I roll" : v == RollWho.Others ? "someone else rolls" : "anyone rolls");
+                if (r.Who == RollWho.Me && r.ShowInTitle)
+                    titleRuleLost = true;
 
                 ImGui.TableNextColumn();
                 ImGui.SetNextItemWidth(cmpW);
@@ -469,10 +506,29 @@ public sealed partial class ConfigWindow
                     ImGui.EndCombo();
                 }
 
+                // 0.5.0: the number sits beside Exactly in the same cell, and only shows for Exactly.
+                if (!r.Everything)
+                {
+                    ImGui.SameLine();
+                    changed |= NumberField("pieces", r.Pieces, v => r.Pieces = (int)v, 1, RollRule.MaxPieces, 1, "999");
+                }
+
                 ImGui.TableNextColumn();
-                ImGui.BeginDisabled(r.Everything);
-                changed |= NumberField("pieces", r.Pieces, v => r.Pieces = (int)v, 1, RollRule.MaxPieces, 1, "999");
+                ImGui.BeginDisabled(r.Who == RollWho.Me || r.Redress);
+                var inTitle = r.ShowInTitle && r.Who != RollWho.Me;
+                if (ImGui.Checkbox("##title", ref inTitle))
+                {
+                    foreach (var other in g.Rules)
+                        other.ShowInTitle = false;
+                    r.ShowInTitle     = inTitle;
+                    g.TitleRulePicked = true;
+                    changed           = true;
+                }
+
                 ImGui.EndDisabled();
+                Tooltip(r.Who == RollWho.Me ? "Your own rolls can't show in the title: pick anyone rolls or someone else rolls."
+                    : r.Redress ? "Only strip rules can show in the \"... to strip me!\" title."
+                    : "Show this rule in the \"Roll ... to strip me!\" title (Titles tab > Mode Titles).");
 
                 ImGui.TableNextColumn();
                 ImGui.BeginDisabled(!g.RollConsent.Enforce || r.Who == RollWho.Me);
@@ -497,8 +553,24 @@ public sealed partial class ConfigWindow
             else if (down is { } d)
                 (g.Rules[d + 1], g.Rules[d]) = (g.Rules[d], g.Rules[d + 1]);
             else if (remove is { } rm)
+            {
+                titleRuleLost |= g.Rules[rm].ShowInTitle;
                 g.Rules.RemoveAt(rm);
+            }
+
             changed |= up != null || down != null || remove != null;
+        }
+
+        // 0.5.0: the rule shown in the title was deleted or can no longer show (your own rolls, or redress): the strip rule others can
+        // roll with the best chance takes its place, even if you had picked one yourself.
+        titleRuleLost |= g.Rules.Any(r => r.ShowInTitle && (r.Who == RollWho.Me || r.Redress));
+        if (titleRuleLost)
+        {
+            foreach (var r in g.Rules)
+                r.ShowInTitle = false;
+            g.TitleRulePicked = false;
+            g.AutoPickTitleRule();
+            changed = true;
         }
 
         ImGui.EndDisabled();
@@ -519,6 +591,19 @@ public sealed partial class ConfigWindow
           + "(/random 150 after a 150, and so on). Whoever rolls a 1 loses. Only /random counts: /dice results can't be read reliably.");
 
         ImGui.BeginDisabled(!d.Enabled);
+        var session = d.SessionAutostart;
+        if (ImGui.Checkbox("Enable Autostart##deathSession", ref session))
+        {
+            d.SessionAutostart = session;
+            changed            = true;
+        }
+
+        Help("Off by default. On: Deathstrip is always on guard, without pressing Start Deathstrip.\n"
+          + "A plain /random by you or your target starts Deathstrip and its first game, even while Strip Roulette runs\n"
+          + "in the background (its Autostart), which then waits until the game is over. Deathstrip always comes first.\n"
+          + "The game ends when someone rolls a 1 (or after 10 minutes without a roll), and Deathstrip with it.\n"
+          + "Started with its button or command instead, Deathstrip runs as before, until you stop it.");
+
         var auto = d.AutoStart;
         if (ImGui.Checkbox("Start a game when I or my target roll a plain /random", ref auto))
         {
@@ -526,8 +611,9 @@ public sealed partial class ConfigWindow
             changed     = true;
         }
 
-        Help("While Gambling Mode runs, a /random without a number by you or your target starts a new game.\n"
-          + "Off: start each game with the Start Deathstrip button below (shown while Gambling Mode runs).");
+        Help("While Deathstrip runs, a /random without a number by you or your target starts a new game.\n"
+          + "Off: start each game with the Start Deathstrip button below (shown while Deathstrip runs).\n"
+          + "Autostart always starts its game with the /random that started it.");
 
         var strip = d.StripOnMyOne;
         if (ImGui.Checkbox("When I roll a 1, strip", ref strip))
@@ -701,6 +787,147 @@ public sealed partial class ConfigWindow
         return changed;
     }
 
+    // ------------------------------------------------------------------ Titles tab: Mode Titles (0.5.0)
+
+    /// <summary> Titles that stay up while a mode runs, under temporary titles and over the permanent one. </summary>
+    private bool DrawModeTitles()
+    {
+        var changed = false;
+        var m       = _config.ModeTitles;
+        var c       = _plugin.Controller;
+        ImGui.PushID("modeTitles");
+        InfoCard("modeTitles", "Titles that stay on for as long as a mode runs, so everyone can see what you're up to. Temporary titles still show over "
+          + "them when needed, and they show over your permanent title. Only one shows at a time: Deathstrip first, then Performance Mode, then Strip Roulette.");
+        if (!_plugin.Honorific.IsAvailable)
+            ImGui.TextColored(Yellow, "Honorific not found: titles need the Honorific plugin.");
+        ImGui.Spacing();
+
+        var gambling = c.GamblingInUse;
+        foreach (var (kind, label, help) in new[]
+                 {
+                     (ModeTitleKind.Performance, "Show the Performance Mode countdown as my title",
+                         "While Performance Mode runs: \"Stripping in 5 minutes\", \"Stripping in 30 seconds\"."),
+                     (ModeTitleKind.Deathstrip, "Show my Deathstrip game as my title",
+                         "While Deathstrip runs, started with its button or by Autostart: \"Playing Deathstrip with Foxxy\"."),
+                     (ModeTitleKind.Roulette, "Show my Strip Roulette game as my title",
+                         "While Strip Roulette runs from its button: \"Playing Strip Roulette\".\n"
+                       + "While it only runs in the background (Autostart), only if its \"Show temporary title even when running in the background\" is ticked.\n"
+                       + "Ticking this unticks the rule title below."),
+                     (ModeTitleKind.RouletteRule, "Show my best Strip Roulette odds as my title",
+                         "While Strip Roulette runs: \"Roll under 500 to strip me!\", with the rule ticked in Strip Roulette's Title column.\n"
+                       + "If none is ticked, the strip rule that others can roll with the best chance is ticked for you,\n"
+                       + "until you tick one yourself. While it only runs in the background (Autostart), only if its\n"
+                       + "\"Show temporary title even when running in the background\" is ticked. Ticking this unticks the title above."),
+                 })
+        {
+            ImGui.PushID(kind.ToString());
+            var noRule = kind == ModeTitleKind.RouletteRule && !gambling.HasTitleRule;
+            var show   = m.Shows(kind);
+            ImGui.BeginDisabled(noRule && !show);
+            if (ImGui.Checkbox(label, ref show))
+            {
+                m.SetShow(kind, show);
+                if (show && kind == ModeTitleKind.RouletteRule)
+                    AutoPickTitleRules();
+                changed = true;
+            }
+
+            ImGui.EndDisabled();
+            Help(help);
+            if (noRule)
+            {
+                ImGui.Indent();
+                ImGui.PushTextWrapPos();
+                ImGui.TextColored(Yellow, "For this title to work, add a Strip Roulette rule that strips you when anyone or someone else rolls "
+                  + "(Modes tab > Gambling Mode > Strip Roulette).");
+                ImGui.PopTextWrapPos();
+                ImGui.Unindent();
+            }
+            else if (kind == ModeTitleKind.RouletteRule && show && gambling.TitleRule == null)
+            {
+                ImGui.Indent();
+                ImGui.TextColored(Yellow, "No rule is ticked in Strip Roulette's Title column, so this title doesn't show.");
+                ImGui.Unindent();
+            }
+
+            ImGui.Indent();
+            var def = ModeTitleSettings.DefaultText(kind);
+            var max = ModeTitleSettings.MaxLength(kind, def);
+            changed |= DrawCustomTitle("Custom Title", "custom", m.UseCustom.GetValueOrDefault(kind), v => m.UseCustom[kind] = v,
+                m.CustomText(kind), v => m.Custom[kind] = v, t => ModeTitleSettings.MaxLength(kind, t), def,
+                ModeTitleSettings.PlaceholderHelp(kind) + "\n"
+              + $"Up to {TitleLimit.Max} characters, or {max} with every placeholder in it, so the title always fits Honorific's limit of {TitleLimit.Max}.\n"
+              + $"Left empty, \"{def}\" is used.");
+            if (c.ModeTitleText(kind) is { } now)
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted("Shows now:");
+                ImGui.SameLine();
+                ImGui.TextColored(Green, now);
+            }
+
+            ImGui.Unindent();
+            ImGui.PopID();
+        }
+
+        ImGui.Spacing();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Show Title");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(ComboWidth(Enum.GetNames<TitlePosition>()));
+        changed |= EnumCombo("##modePosition", m.Position, v => m.Position = v, v => v.ToString());
+        Help("Above or below your character's name.");
+
+        var color = m.Color ?? Vector3.One;
+        if (ImGui.ColorEdit3("Color##modeColor", ref color, ImGuiColorEditFlags.NoInputs))
+        {
+            m.Color = color;
+            changed = true;
+        }
+
+        if (m.Color == null)
+            Tooltip("No color: the game's own.");
+        ImGui.SameLine();
+        var glow = m.Glow ?? Vector3.One;
+        if (ImGui.ColorEdit3("Glow##modeGlow", ref glow, ImGuiColorEditFlags.NoInputs))
+        {
+            m.Glow  = glow;
+            changed = true;
+        }
+
+        if (m.Glow == null)
+            Tooltip("No glow: the game's own.");
+        ImGui.SameLine();
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, " Reset Colors##mode"))
+        {
+            m.Color = TitleStyle.DefaultTitleColor;
+            m.Glow  = TitleStyle.DefaultTitleGlow;
+            changed = true;
+        }
+
+        Tooltip("Back to #EC3576 for the color and #7F193D for the glow.");
+        ImGui.SameLine();
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Ban, " No Colors##mode"))
+        {
+            m.Color = null;
+            m.Glow  = null;
+            changed = true;
+        }
+
+        Tooltip("Remove both colors, so the title shows in the game's own colors.");
+        ImGui.PopID();
+        ImGui.Spacing();
+        return changed;
+    }
+
+    /// <summary> Ticks the best rule for the "Roll ... to strip me!" title in every Strip Roulette list without one picked. </summary>
+    private void AutoPickTitleRules()
+    {
+        _config.Gambling.AutoPickTitleRule();
+        foreach (var t in _config.Templates.Where(t => !t.UseDefaultGambling))
+            t.Gambling.AutoPickTitleRule();
+    }
+
     // ------------------------------------------------------------------ Strip Preview
 
     private void DrawPreview(StripTemplate t)
@@ -714,7 +941,7 @@ public sealed partial class ConfigWindow
         if (!c.Previewing)
         {
             ImGui.BeginDisabled(c.SessionActive);
-            ImGui.PushStyleColor(ImGuiCol.Text, LightBlue);
+            ImGui.PushStyleColor(ImGuiCol.Text, Lavender);
             var start = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Eye, " Strip Preview");
             ImGui.PopStyleColor();
             if (start)
@@ -782,10 +1009,8 @@ public sealed partial class ConfigWindow
     private void DrawReactionsTab()
     {
         var changed = false;
-        ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("Perform an emote or say a line when a piece comes off or goes back on, or when you're fully stripped or redressed. "
-          + "Strip previews don't fire reactions.");
-        ImGui.PopTextWrapPos();
+        InfoCard("reactions", "Perform an emote, say a line or change your Moodles when a piece comes off or goes back on, or when you're fully stripped or redressed. "
+          + "Strip previews don't fire reactions.", full: true);
         var on = _config.ReactionsEnabled;
         if (ImGui.Checkbox("Enable Reactions", ref on))
         {
@@ -802,6 +1027,22 @@ public sealed partial class ConfigWindow
             ImGui.BeginDisabled(!_config.ReactionsEnabled);
             foreach (var (source, label, tip) in ReactionSources)
             {
+                // 0.5.0: Performance Mode sits just above Death.
+                if (source == ReactionSource.Death)
+                {
+                    var perform = _config.ReactsTo(ReactionSource.Performance);
+                    if (ImGui.Checkbox("Performance Mode (chat and Moodles reactions only)##srcPerformance", ref perform))
+                    {
+                        _config.ReactionSourcesOff.Remove(ReactionSource.Performance);
+                        if (!perform)
+                            _config.ReactionSourcesOff.Add(ReactionSource.Performance);
+                        changed = true;
+                    }
+
+                    Help("On by default: pieces Performance Mode takes off set off your chat and Moodles reactions.\n"
+                      + "Emote reactions never happen while Performance Mode runs, so nothing interrupts your dance.");
+                }
+
                 var react = _config.ReactsTo(source);
                 if (ImGui.Checkbox($"{label}##src{source}", ref react))
                 {
@@ -815,37 +1056,28 @@ public sealed partial class ConfigWindow
             }
 
             ImGui.EndDisabled();
-            ImGui.BeginDisabled();
-            var never = false;
-            ImGui.Checkbox("Performance Mode##srcPerformance", ref never);
-            ImGui.EndDisabled();
-            Help("Always off: while Performance Mode runs, no reactions happen at all, so nothing interrupts your dance.");
             ImGui.TreePop();
         }
 
-        // An advisory, since a reaction posts as you. Collapsible, but its yellow title always shows.
+        // An advisory, since a reaction posts as you. 0.5.0: a yellow card, open at first; Show less folds it to its title, × hides it.
         ImGui.Spacing();
-        ImGui.PushStyleColor(ImGuiCol.Text, Yellow);
-        var advisory = ImGui.TreeNodeEx("Please set up chat reactions with care###reactionAdvisory", ImGuiTreeNodeFlags.SpanAvailWidth);
-        ImGui.PopStyleColor();
-        if (advisory)
-        {
-            WrappedBullet("A text reaction is posted as you, exactly as if you had typed it. Everyone in that channel sees it.");
-            WrappedBullet("Say, Yell and Shout reach everyone nearby or in the whole zone, including people who never agreed to see it. "
-              + "Keep lines there tame, or use Custom emote (/em), Party or a linkshell you share with willing people.");
-            WrappedBullet("Double-check the channel of every line: a Free Company or linkshell line goes to all its members, wherever they are.");
-            WrappedBullet("Use the game's rules as your guide: what's fine in private can be reported in public areas.");
-            WrappedBullet("Emote reactions are safer: they show only to people around you, like any emote.");
-            ImGui.TreePop();
-        }
-
-        ImGui.Spacing();
+        InfoCard("reactionAdvisory", string.Empty, Yellow, FontAwesomeIcon.ExclamationTriangle, "Please set up chat reactions with care",
+        [
+            "A text reaction is posted as you, exactly as if you had typed it. Everyone in that channel sees it.",
+            "Say, Yell and Shout reach everyone nearby or in the whole zone, including people who never agreed to see it. "
+          + "Keep lines there tame, or use Custom emote (/em), Party or a linkshell you share with willing people.",
+            "Double-check the channel of every line: a Free Company or linkshell line goes to all its members, wherever they are.",
+            "Use the game's rules as your guide: what's fine in private can be reported in public areas.",
+            "Emote reactions are safer: they show only to people around you, like any emote.",
+        ], startExpanded: true);
 
         if (ImGui.CollapsingHeader("Default Reactions###gReactions", ImGuiTreeNodeFlags.DefaultOpen))
         {
+            ImGui.Indent();
             if (!_config.ActiveTemplate.UseDefaultReactions)
                 ImGui.TextColored(Yellow, $"Not in use right now: the template \"{_config.ActiveTemplate.Name}\" has its own reactions.");
             changed |= DrawReactionSet("global", _config.Reactions);
+            ImGui.Unindent();
         }
 
         if (changed)
@@ -966,6 +1198,8 @@ public sealed partial class ConfigWindow
         changed |= DrawReactionTable(set, ReactionKind.Emote);
         ImGui.Spacing();
         changed |= DrawReactionTable(set, ReactionKind.Text);
+        ImGui.Spacing();
+        changed |= DrawMoodleReactionTable(set);
 
         ImGui.PopID();
         ImGui.Spacing();
@@ -991,9 +1225,18 @@ public sealed partial class ConfigWindow
         var scale   = ImGuiHelpers.GlobalScale;
         var emote   = kind == ReactionKind.Emote;
 
-        ImGui.PushStyleColor(ImGuiCol.Text, Green);
-        var add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, emote ? " Add Emote Reaction##addEmoteReaction" : " Add Chat Reaction##addChatReaction");
-        ImGui.PopStyleColor();
+        var empty = set.Entries.All(r => r.Do != kind);
+        bool add;
+        if (empty)
+            add = emote
+                ? EmptyState("emoteReactions", FontAwesomeIcon.TheaterMasks, "No emote reactions yet. They do an emote of yours when you strip or redress.", "Add your first emote reaction")
+                : EmptyState("chatReactions", FontAwesomeIcon.CommentDots, "No chat reactions yet. They say something in chat when you strip or redress.", "Add your first chat reaction");
+        else
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Mint);
+            add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, emote ? " Add Emote Reaction##addEmoteReaction" : " Add Chat Reaction##addChatReaction");
+            ImGui.PopStyleColor();
+        }
         if (add)
         {
             set.Entries.Add(new Reaction { Do = kind });
@@ -1144,6 +1387,282 @@ public sealed partial class ConfigWindow
         return changed || up != null || down != null || remove != null;
     }
 
+    // ------------------------------------------------------------------ Moodles reactions (0.5.0)
+
+    private string _moodleFilter = string.Empty;
+
+    /// <summary> A Moodle's title without Moodles' [color]/[glow] tags. </summary>
+    private static string PlainMoodleText(string text)
+        => System.Text.RegularExpressions.Regex.Replace(text ?? string.Empty, @"\[/?[a-zA-Z]+(=[^\]]*)?\]", string.Empty);
+
+    private static readonly string[] MoodleActionNames = ["Apply / add a stack", "Lower a stack", "Remove"];
+
+    private bool DrawMoodleReactionTable(ReactionSet set)
+    {
+        var changed = false;
+        var scale   = ImGuiHelpers.GlobalScale;
+        var moodles = _plugin.Moodles;
+        var rows    = set.Entries.Where(r => r.Do == ReactionKind.Moodle).ToList();
+
+        bool add;
+        if (rows.Count == 0)
+            add = EmptyState("moodleReactions", FontAwesomeIcon.Magic, "No Moodles reactions yet. They apply, stack up, lower or remove your Moodles when you strip or redress.", "Add your first Moodles reaction");
+        else
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Mint);
+            add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Moodles Reaction##addMoodleReaction");
+            ImGui.PopStyleColor();
+        }
+        if (add)
+        {
+            set.Entries.Add(new Reaction { Do = ReactionKind.Moodle });
+            changed = true;
+        }
+
+        if (rows.Count > 0)
+            Help("Apply, stack up, lower or remove one of your Moodles, or apply or remove one of your Moodles presets (Moodles plugin).\n"
+              + "Synced players see your Moodles as usual. Moodles changes don't wait for the outfit's redraw and keep happening during\n"
+              + "Performance Mode, since they can't interrupt an emote. They go out at most every half second.");
+
+        // What stands in the way, and how to fix it.
+        var available = moodles.IsAvailable;
+        var settings  = moodles.ReadSettings();
+        ImGui.PushTextWrapPos();
+        if (!available)
+        {
+            ImGui.TextColored(Yellow, "Moodles not found: Moodles reactions need the Moodles plugin.");
+        }
+        else if (settings.AllowOtherPlugins == false)
+        {
+            ImGui.TextColored(Yellow, "Moodles is set to refuse changes from other plugins, so these reactions do nothing. Open Moodles (/moodles), "
+              + "go to its Settings tab and tick \"Allow other plugins apply Moodles.\".");
+        }
+        else if (rows.Any(r => r.MoodleDo == MoodleAction.Lower) && settings.AllowEveryone != true)
+        {
+            ImGui.TextColored(Yellow, "To lower stacks cleanly, open Moodles (/moodles), go to its Settings tab and, under \"Allow other plugins apply Moodles.\", "
+              + "tick \"Allow applying moodles from everyone.\". Until then Stripher lowers a stack by removing the Moodle and applying it again, "
+              + "which replays its effect and restarts its timer.");
+            Help("Moodles has no way for other plugins to lower a stack, so Stripher puts the Moodle back with one stack less,\n"
+              + "keeping its timer. Moodles only takes a Moodle given like that from players its settings allow:\n"
+              + "\"Allow applying moodles from everyone.\" lets it through. Note that this setting also lets other\n"
+              + "players' plugins that share Moodles (such as sync plugins) put Moodles on you.");
+        }
+
+        ImGui.PopTextWrapPos();
+
+        if (rows.Count == 0 || !ImGui.BeginTable("##moodleReactions", 8, ImGuiTableFlags.SizingFixedFit))
+            return changed;
+
+        ImGui.TableNextRow();
+        ImGui.TableNextColumn();
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled("On");
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled("When");
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled("Moodle / Preset");
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled("Do");
+        Help("Apply / add a stack: applies the Moodle, or applies it again: a Moodle set to increase its stacks gains its stack step.\n"
+          + "Lower a stack: one stack less, and removed at its last stack (single Moodles only).\n"
+          + "Remove: takes the Moodle off, or every Moodle of the preset. Moodles never lets other plugins remove a sticky Moodle.");
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled("Chance");
+        Help("How likely it is to fire, in percent.");
+        ImGui.TableNextColumn();
+        ImGui.TextDisabled("Cooldown");
+        Help("Seconds before this reaction can fire again.");
+        ImGui.TableNextColumn();
+
+        int? up = null, down = null;
+        Reaction? remove = null;
+        var whenW = ComboWidth(Enum.GetValues<ReactionTrigger>().Select(TriggerName).ToArray());
+        var doW   = ComboWidth(MoodleActionNames);
+        for (var i = 0; i < rows.Count; ++i)
+        {
+            var r = rows[i];
+            ImGui.PushID(r.Id.ToString());
+            ImGui.TableNextRow();
+            ImGui.TableNextColumn();
+            ImGui.BeginDisabled(i == 0);
+            if (ImGui.ArrowButton("##up", ImGuiDir.Up))
+                up = i;
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            ImGui.BeginDisabled(i == rows.Count - 1);
+            if (ImGui.ArrowButton("##down", ImGuiDir.Down))
+                down = i;
+            ImGui.EndDisabled();
+
+            ImGui.TableNextColumn();
+            var on = r.Enabled;
+            if (ImGui.Checkbox("##on", ref on))
+            {
+                r.Enabled = on;
+                changed   = true;
+            }
+
+            ImGui.TableNextColumn();
+            ImGui.SetNextItemWidth(whenW);
+            changed |= TriggerCombo(r);
+            if (r.When == ReactionTrigger.SlotOff)
+            {
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(ComboWidth("Right Ring", "Facewear"));
+                changed |= EnumCombo("##slot", r.Slot, v => r.Slot = v, v => v.DisplayName(), v => v.IsGear());
+            }
+
+            ImGui.TableNextColumn();
+            changed |= MoodleCombo(r, 220 * scale);
+
+            ImGui.TableNextColumn();
+            ImGui.SetNextItemWidth(doW);
+            if (ImGui.BeginCombo("##do", MoodleActionNames[(int)r.MoodleDo]))
+            {
+                foreach (var action in Enum.GetValues<MoodleAction>())
+                {
+                    ImGui.BeginDisabled(r.MoodlePreset && action == MoodleAction.Lower);
+                    if (ImGui.Selectable(MoodleActionNames[(int)action], action == r.MoodleDo))
+                    {
+                        r.MoodleDo = action;
+                        changed    = true;
+                    }
+
+                    ImGui.EndDisabled();
+                    if (r.MoodlePreset && action == MoodleAction.Lower)
+                        Tooltip("Presets can't be lowered: pick one of its Moodles instead.");
+                }
+
+                ImGui.EndCombo();
+            }
+
+            ImGui.TableNextColumn();
+            changed |= NumberField("chance", r.Chance, v => r.Chance = (int)v, 1, 100, 5, "100");
+            ImGui.TableNextColumn();
+            changed |= NumberField("cooldown", r.CooldownSeconds, v => r.CooldownSeconds = (int)v, 0, 3600, 5, "3600");
+
+            ImGui.TableNextColumn();
+            ImGui.PushStyleColor(ImGuiCol.Text, Red);
+            if (ImGuiComponents.IconButton("##removeReaction", FontAwesomeIcon.Trash))
+                remove = r;
+            ImGui.PopStyleColor();
+            Tooltip("Remove this reaction.");
+            ImGui.PopID();
+        }
+
+        ImGui.EndTable();
+
+        void Swap(Reaction a, Reaction b)
+        {
+            var ia = set.Entries.IndexOf(a);
+            var ib = set.Entries.IndexOf(b);
+            (set.Entries[ia], set.Entries[ib]) = (b, a);
+        }
+
+        if (up is { } u)
+            Swap(rows[u - 1], rows[u]);
+        else if (down is { } d)
+            Swap(rows[d + 1], rows[d]);
+        else if (remove != null)
+            set.Entries.Remove(remove);
+        return changed || up != null || down != null || remove != null;
+    }
+
+    /// <summary> A Moodle's icon, as tall as a button, or an empty square. </summary>
+    private static void DrawMoodleIcon(uint icon)
+    {
+        var size = new Vector2(ImGui.GetFrameHeight() * 0.75f, ImGui.GetFrameHeight());
+        if (icon > 0)
+        {
+            ImGui.Image(Plugin.TextureProvider.GetFromGameIcon(new Dalamud.Interface.Textures.GameIconLookup(icon)).GetWrapOrEmpty().Handle, size);
+            return;
+        }
+
+        var pos = ImGui.GetCursorScreenPos();
+        ImGui.GetWindowDrawList().AddRectFilled(pos, pos + size, ImGui.GetColorU32(ImGuiCol.FrameBg), 3 * ImGuiHelpers.GlobalScale);
+        ImGui.Dummy(size);
+    }
+
+    /// <summary> A searchable dropdown of your Moodles, then your presets, by their folder path in Moodles. </summary>
+    private bool MoodleCombo(Reaction r, float width)
+    {
+        var moodles = _plugin.Moodles;
+        string preview;
+        uint   icon = 0;
+        if (r.MoodleId == Guid.Empty)
+            preview = "Pick a Moodle...";
+        else if (r.MoodlePreset)
+            preview = moodles.Presets.FirstOrDefault(p => p.Id == r.MoodleId) is { Id: var pid } p && pid != Guid.Empty
+                ? $"Preset: {PlainMoodleText(p.Path)}" : "Unknown preset";
+        else if (moodles.Moodles.FirstOrDefault(m => m.Id == r.MoodleId) is { Id: var mid } m && mid != Guid.Empty)
+        {
+            preview = PlainMoodleText(m.Path);
+            icon    = m.Icon;
+        }
+        else
+            preview = "Unknown Moodle";
+
+        DrawMoodleIcon(icon);
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(width);
+        if (!ImGui.BeginCombo("##moodle", preview, ImGuiComboFlags.HeightLarge))
+            return false;
+
+        if (ImGui.IsWindowAppearing())
+        {
+            _moodleFilter = string.Empty;
+            ImGui.SetKeyboardFocusHere();
+        }
+
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##search", "Search...", ref _moodleFilter, 64);
+        var changed = false;
+        bool Shown(string text)
+            => _moodleFilter.Length == 0 || text.Contains(_moodleFilter, StringComparison.OrdinalIgnoreCase);
+
+        if (!moodles.IsAvailable)
+            ImGui.TextDisabled("Moodles not found.");
+
+        foreach (var m in moodles.Moodles)
+        {
+            var label = PlainMoodleText(m.Path);
+            if (!Shown(label))
+                continue;
+
+            DrawMoodleIcon(m.Icon);
+            ImGui.SameLine();
+            if (ImGui.Selectable($"{label}##{m.Id}", !r.MoodlePreset && m.Id == r.MoodleId, ImGuiSelectableFlags.None,
+                    new Vector2(0, ImGui.GetFrameHeight())))
+            {
+                r.MoodleId     = m.Id;
+                r.MoodlePreset = false;
+                changed        = true;
+            }
+        }
+
+        var presets = moodles.Presets.Where(p => Shown($"Preset: {PlainMoodleText(p.Path)}")).ToList();
+        if (presets.Count > 0)
+        {
+            ImGui.Separator();
+            ImGui.TextDisabled("Presets");
+        }
+
+        foreach (var p in presets)
+        {
+            if (ImGui.Selectable($"Preset: {PlainMoodleText(p.Path)}##{p.Id}", r.MoodlePreset && p.Id == r.MoodleId))
+            {
+                r.MoodleId     = p.Id;
+                r.MoodlePreset = true;
+                if (r.MoodleDo == MoodleAction.Lower)
+                    r.MoodleDo = MoodleAction.Apply;
+                changed = true;
+            }
+        }
+
+        ImGui.EndCombo();
+        return changed;
+    }
+
     private float? _emoteComboWidth;
 
     /// <summary> Wide enough for the longest emote name with its icon, at most 200 px. </summary>
@@ -1211,16 +1730,16 @@ public sealed partial class ConfigWindow
         var rec = _plugin.Controller.CurrentRecords;
         if (ImGui.CollapsingHeader("Lifetime Stripping Records###stripRecords", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            ImGui.PushTextWrapPos();
-            ImGui.TextDisabled("What Stripher has done to this character, kept for each character and saved like the gil records. Strip previews don't count. "
+            ImGui.Indent();
+            InfoCard("stripRecords", "What Stripher has done to this character, kept for each character and saved like the gil records. Strip previews don't count. "
               + "They can show as a permanent title (Titles tab).");
-            ImGui.PopTextWrapPos();
             if (key == null)
                 ImGui.TextDisabled("Log in to see your records.");
             else
             {
                 ImGui.TextUnformatted($"{Plugin.ObjectTable.LocalPlayer?.Name.TextValue ?? "?"}:");
                 ImGui.Indent();
+                RecordColumns(rec);
                 foreach (var kind in StripRecords.Where(k => k != RecordKind.EmotesReceived))
                     DrawCountRecord(kind.ToString(), RecordName(kind), rec[kind], () => _plugin.Records.Reset(key, kind));
 
@@ -1244,41 +1763,50 @@ public sealed partial class ConfigWindow
             }
 
             ImGui.Spacing();
+            ImGui.Unindent();
         }
 
         if (ImGui.CollapsingHeader("Lifetime Gil Records###gilRecords", ImGuiTreeNodeFlags.DefaultOpen))
-            DrawLifetimeRecords();
-
-        if (ImGui.CollapsingHeader("Session Recap###recap", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            var on = _config.SessionRecap;
-            if (ImGui.Checkbox("Sum up each strip session in chat when it ends", ref on))
-            {
-                _config.SessionRecap = on;
-                _config.Save();
-            }
-
-            Help("For example \"Session recap: You lost 6 pieces over 4m12s; fully stripped once; 14 emotes, top emoter: Some Player (9).\"\n"
-              + "Only sessions where something came off get one.");
-            if (_plugin.Controller.LastRecap is { } last)
-            {
-                ImGui.PushTextWrapPos();
-                ImGui.TextDisabled("Last session:");
-                ImGui.SameLine();
-                ImGui.TextColored(Pink, last);
-                ImGui.PopTextWrapPos();
-            }
+            ImGui.Indent();
+            DrawLifetimeRecords();
+            ImGui.Unindent();
         }
+    }
+
+    /// <summary> Where the numbers and the Reset buttons start (window x), worked out each frame by <see cref="RecordColumns"/>. </summary>
+    private float _recordNumberX, _recordResetX;
+
+    /// <summary>
+    /// 0.5.0: the number and Reset columns sit at 230 and 400 (scaled), or further right when a label is wider: emote names
+    /// (with their icon, one tree level in) can run past 230, so every row moves along with the widest.
+    /// </summary>
+    private void RecordColumns(GilRecord rec)
+    {
+        var scale   = ImGuiHelpers.GlobalScale;
+        var gap     = 16 * scale;
+        var baseX   = ImGui.GetCursorPosX();
+        var emoteX  = baseX + ImGui.GetStyle().IndentSpacing + ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X;
+        var widest  = StripRecords.Where(k => k != RecordKind.EmotesReceived)
+            .Select(k => baseX + ImGui.CalcTextSize($"{RecordName(k)}:").X)
+            .Concat(rec.Emotes.Keys.Select(e => emoteX + ImGui.CalcTextSize($"{_plugin.Emotes.Get(e)?.Label ?? $"Emote {e}"}:").X))
+            .DefaultIfEmpty(0).Max();
+        var inv     = System.Globalization.CultureInfo.InvariantCulture;
+        var numbers = StripRecords.Where(k => k != RecordKind.EmotesReceived).Select(k => rec[k])
+            .Concat(rec.Emotes.Values.Select(v => (long)v)).DefaultIfEmpty(0).Max();
+        _recordNumberX = Math.Max(230 * scale, widest + gap);
+        _recordResetX  = Math.Max(400 * scale, _recordNumberX + ImGui.CalcTextSize(numbers.ToString("N0", inv)).X + gap);
     }
 
     private void DrawCountRecord(string id, string label, long value, Action reset)
     {
+        var scale = ImGuiHelpers.GlobalScale;
         ImGui.PushID(id);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted($"{label}:");
-        ImGui.SameLine(230 * ImGuiHelpers.GlobalScale);
+        ImGui.SameLine(Math.Max(230 * scale, _recordNumberX));
         ImGui.TextColored(Green, value.ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
-        ImGui.SameLine(400 * ImGuiHelpers.GlobalScale);
+        ImGui.SameLine(Math.Max(400 * scale, _recordResetX));
         ImGui.BeginDisabled(value == 0);
         if (DoubleConfirmButton("reset", " Reset", FontAwesomeIcon.Undo, Red, $"Reset \"{label}\"?",
                 $"Puts this character's \"{label}\" record back to 0, on both saved copies. It can't be got back."))

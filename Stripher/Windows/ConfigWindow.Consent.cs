@@ -279,11 +279,9 @@ public sealed partial class ConfigWindow
     private void DrawConsentTab()
     {
         var changed = false;
-        ImGui.PushTextWrapPos();
-        ImGui.TextDisabled("Consent policies decide whose emotes, trades and dice rolls count, and when damage may strip you, by who, where and when. "
+        InfoCard("consent", "Consent policies decide whose emotes, trades and dice rolls count, and when damage may strip you, by who, where and when. "
           + "A policy's rules are checked from the top to bottom and the first rule that matches is enforced; if none match, the default Block at the bottom is enforced. "
           + "Policies apply wherever \"Enforce consent policies\" is ticked, which it is by default (Triggers and Modes tabs, and each template's own settings).");
-        ImGui.PopTextWrapPos();
         var say = _config.ConsentChatFeedback;
         if (ImGui.Checkbox("Say in chat when a policy blocks something", ref say))
         {
@@ -306,7 +304,8 @@ public sealed partial class ConfigWindow
         var selected = _config.ConsentPolicies.FirstOrDefault(p => p.Id == _selectedPolicyId) ?? _config.DefaultPolicy;
         _selectedPolicyId = selected.Id;
 
-        if (ImGui.BeginChild("##policySelector", new Vector2(224 * ImGuiHelpers.GlobalScale, 0), true))
+        if (ImGui.BeginChild("##policySelector", new Vector2(224 * ImGuiHelpers.GlobalScale, 0), true,
+                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
             changed |= DrawPolicySelector(ref selected);
         ImGui.EndChild();
         ImGui.SameLine();
@@ -327,7 +326,7 @@ public sealed partial class ConfigWindow
         var o = new SelectorOptions<ConsentPolicy>
         {
             FirstMovable = 1,
-            Color        = p => p.IsDefault ? LightBlue : null,
+            Color        = p => p.IsDefault ? Champagne : null,
             Tooltip      = p => $"{(p.IsDefault ? "The Default policy. It can't be removed and always stays first.\n" : "Drag to reorder, or onto a folder.\n")}"
               + $"Used by {_config.PolicyUses(p.Id)} section(s) and entries.",
             Before =
@@ -388,7 +387,7 @@ public sealed partial class ConfigWindow
         if (p.IsDefault)
         {
             ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(LightBlue, "Default");
+            ImGui.TextColored(Champagne, "Default");
             ImGui.SameLine();
             ImGui.TextDisabled("Used wherever nothing else is picked. It can't be removed or renamed.");
         }
@@ -441,7 +440,7 @@ public sealed partial class ConfigWindow
     private void DrawPolicyCheck(ConsentPolicy p)
     {
         var eval = _plugin.ConsentEvaluator;
-        ImGui.TextColored(LightBlue, "Right now");
+        ImGui.TextColored(Lavender, "Right now");
         Help("What this policy would decide at this moment, here.");
         ImGui.Indent();
         var damage = eval.AllowsDamage(p);
@@ -471,16 +470,23 @@ public sealed partial class ConfigWindow
     {
         var changed = false;
         var scale   = ImGuiHelpers.GlobalScale;
-        ImGui.PushStyleColor(ImGuiCol.Text, Green);
-        var add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Rule##addRule");
-        ImGui.PopStyleColor();
+        bool add;
+        if (p.Rules.Count == 0)
+            add = EmptyState("consentRules", FontAwesomeIcon.UserShield, "No rules yet, so this policy blocks everything. Rules say whose actions count.", "Add your first rule");
+        else
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, Mint);
+            add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Rule##addRule");
+            ImGui.PopStyleColor();
+        }
         if (add)
         {
             p.Rules.Add(new ConsentRule { Who = ConsentWho.Friends });
             changed = true;
         }
 
-        Tooltip("Add a rule at the bottom. Rules are checked from the top; the first that matches decides.");
+        if (p.Rules.Count > 0)
+            Tooltip("Add a rule at the bottom. Rules are checked from the top; the first that matches decides.");
 
         if (p.Rules.Count > 0 && ImGui.BeginTable("##rules", 8, ImGuiTableFlags.SizingFixedFit))
         {
@@ -585,11 +591,6 @@ public sealed partial class ConfigWindow
                 p.Rules.RemoveAt(rm);
             changed |= up != null || down != null || remove != null;
         }
-        else if (p.Rules.Count == 0)
-        {
-            ImGui.TextColored(Yellow, "No rules: this policy blocks everything.");
-        }
-
         return changed;
     }
 

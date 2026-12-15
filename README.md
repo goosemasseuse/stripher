@@ -7,7 +7,7 @@
 Stripher takes your Glamourer outfit off piece by piece as **you** take damage in combat, as other players do emotes on you, as gil changes hands in a trade, or on cue in a performance or a dice game. Consent policies decide who and what may strip you. It works on any race or sex and only changes your Glamourer look. Sync plugins such as Mare and Lightless show it to other players.
 
 - **Requires:** XIVLauncher with Dalamud, and **Glamourer**.
-- **Optional:** **Penumbra**, for "damaged clothing" mod stages, and **Honorific**, for titles that show your strip and redress progress.
+- **Optional:** **Penumbra**, for "damaged clothing" mod stages, **Honorific**, for titles that show your strip and redress progress, and **Moodles**, for Moodles reactions.
 
 Want every detail? See the [Extended README](docs/EXTENDED-README.md).
 

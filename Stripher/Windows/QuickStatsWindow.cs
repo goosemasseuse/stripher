@@ -46,7 +46,15 @@ public sealed class QuickStatsWindow : Window
         if (!_plugin.Configuration.QuickWindowFrame)
             flags |= ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoBackground;
         Flags = flags;
+        ThemePalette.Update(_plugin.Configuration);
+        _theme.Push();
     }
+
+    /// <summary> 0.5.0: the same look as the main window . </summary>
+    private readonly StripherTheme _theme = new();
+
+    public override void PostDraw()
+        => _theme.Pop();
 
     /// <summary> The X button unticks "Show the quick stats window". </summary>
     public override void OnClose()
@@ -60,6 +68,18 @@ public sealed class QuickStatsWindow : Window
 
     public override void Draw()
     {
+        // 0.5.0: the main window's night sky behind the stats, while the window has its frame (without it, the window stays see-through).
+        if (_plugin.Configuration.QuickWindowFrame)
+        {
+            var pos  = ImGui.GetWindowPos();
+            var size = ImGui.GetWindowSize();
+            var top  = pos.Y + ImGui.GetFrameHeight();
+            var dl   = ImGui.GetWindowDrawList();
+            dl.PushClipRect(new Vector2(pos.X, top), pos + size, false);
+            ConfigWindow.DrawNightSky(dl, new Vector2(pos.X, top), pos + size, 0.75f);
+            dl.PopClipRect();
+        }
+
         var c     = _plugin.Controller;
         var cfg   = _plugin.Configuration;
         var parts = new List<(string Key, Action Draw)>();

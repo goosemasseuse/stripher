@@ -273,8 +273,8 @@ public class ConsentSettings
 [Serializable]
 public class PerformanceTiming
 {
-    /// <summary> The shortest wait between two pieces, in seconds, whatever the settings say. </summary>
-    public const int MinIntervalSeconds = 3;
+    /// <summary> The shortest wait between two pieces, in seconds (0.5.0: was 3, now the same 1 the timer box allows). </summary>
+    public const int MinIntervalSeconds = 1;
 
     /// <summary> The biggest number either box takes, in its unit. </summary>
     public const int MaxValue = 3600;
@@ -294,13 +294,25 @@ public class PerformanceTiming
     public int IntervalSeconds
         => Math.Max(MinIntervalSeconds, Seconds(Interval, IntervalUnit));
 
-    /// <summary> The spread in seconds, always less than the interval. </summary>
+    /// <summary> The spread in seconds. It can be bigger than the interval: only the short end is cut off, at the minimum wait. </summary>
     [JsonIgnore]
     public int JitterSeconds
-        => Math.Clamp(Seconds(Jitter, JitterUnit), 0, IntervalSeconds - 1);
+        => Math.Max(0, Seconds(Jitter, JitterUnit));
+
+    /// <summary> The shortest and longest wait the timer can pick: the interval +/- the spread, never under the minimum wait. </summary>
+    [JsonIgnore]
+    public (int Min, int Max) WaitRange
+        => (Math.Max(MinIntervalSeconds, IntervalSeconds - JitterSeconds), IntervalSeconds + JitterSeconds);
 
     public static string UnitText(int value, TimeUnit unit)
         => unit == TimeUnit.Minutes ? $"{value} min" : $"{value}s";
+
+    /// <summary> 0.5.0: a countdown for the window: "45s", or "2m 05s" from a minute up. </summary>
+    public static string CountdownText(double seconds)
+    {
+        var s = (int)Math.Ceiling(Math.Max(0, seconds));
+        return s >= 60 ? $"{s / 60}m {s % 60:00}s" : $"{s}s";
+    }
 
     /// <summary> "every 30s (+/- 5s)". </summary>
     public string TimingText()
@@ -445,6 +457,58 @@ public class RollRule
     /// <summary> The consent policy for other players' rolls, when the section enforces consent. </summary>
     public Guid PolicyId { get; set; } = ConsentPolicy.DefaultId;
 
+    /// <summary> 0.5.0: the rule the "Roll under 500 to strip me!" title shows. Only one rule of a list, and only one others can roll. </summary>
+    public bool ShowInTitle { get; set; }
+
+    /// <summary> 0.5.0: whether the "Roll ... to strip me!" title can show this rule: an enabled strip rule that other players' rolls count for. </summary>
+    [JsonIgnore]
+    public bool CanShowInTitle
+        => Enabled && !Redress && Who != RollWho.Me;
+
+    /// <summary>
+    /// 0.5.0: how much this rule strips you, to pick between rules that match the same roll: everything first, then the most pieces.
+    /// Redress rules come after every strip rule, the smallest redress first.
+    /// </summary>
+    [JsonIgnore]
+    public int Strength
+        => Redress ? (Everything ? int.MinValue : -Pieces) : (Everything ? int.MaxValue : Pieces);
+
+    /// <summary> 0.5.0: the chance (0 to 1) that one plain /random (1 to 999) by someone else matches this rule. </summary>
+    [JsonIgnore]
+    public double Chance
+    {
+        get
+        {
+            int Count(int lo, int hi)
+                => Math.Max(0, Math.Min(hi, MaxRoll) - Math.Max(lo, 1) + 1);
+
+            var hits = Comparison switch
+            {
+                RollComparison.Between => Count(Math.Min(Value, Value2), Math.Max(Value, Value2)),
+                RollComparison.Over    => Count(Value + 1, MaxRoll),
+                RollComparison.Exactly => Count(Value, Value),
+                _                      => Count(1, Value - 1),
+            };
+            return hits / (double)MaxRoll;
+        }
+    }
+
+    /// <summary> 0.5.0: the comparison word for the title ({c}): under, above, exactly, or nothing for between. </summary>
+    [JsonIgnore]
+    public string TitleComparison
+        => Comparison switch
+        {
+            RollComparison.Between => string.Empty,
+            RollComparison.Over    => "above",
+            RollComparison.Exactly => "exactly",
+            _                      => "under",
+        };
+
+    /// <summary> 0.5.0: the number for the title ({x}): "500", or "333 - 555" for between. </summary>
+    [JsonIgnore]
+    public string TitleNumber
+        => Comparison == RollComparison.Between ? $"{Math.Min(Value, Value2)} - {Math.Max(Value, Value2)}" : Value.ToString();
+
     public bool Counts(bool mine)
         => Who == RollWho.Anyone || (Who == RollWho.Me) == mine;
 
@@ -476,7 +540,7 @@ public class RollRule
         => new()
         {
             Enabled = Enabled, Who = Who, Comparison = Comparison, Value = Value, Value2 = Value2, Redress = Redress,
-            Everything = Everything, Pieces = Pieces, PolicyId = PolicyId,
+            Everything = Everything, Pieces = Pieces, PolicyId = PolicyId, ShowInTitle = ShowInTitle,
         };
 
     public void Normalize()
@@ -502,6 +566,12 @@ public class DeathstripSettings
 
     /// <summary> While Gambling Mode runs, a /random without a limit by you or your target starts a game by itself. </summary>
     public bool AutoStart { get; set; } = true;
+
+    /// <summary>
+    /// 0.5.0 "Enable Autostart" (off by default): Deathstrip is always on guard. A plain /random by you or your target starts a Deathstrip
+    /// session and its first game, even while Strip Roulette runs in the background, and the session ends with the game.
+    /// </summary>
+    public bool SessionAutostart { get; set; }
 
     /// <summary> Strip when you roll a 1 in a game (you lost). </summary>
     public bool StripOnMyOne { get; set; } = true;
@@ -645,6 +715,7 @@ public class DeathstripSettings
         {
             Enabled        = Enabled,
             AutoStart      = AutoStart,
+            SessionAutostart = SessionAutostart,
             StripOnMyOne   = StripOnMyOne,
             Everything     = Everything,
             Pieces         = Pieces,
@@ -721,6 +792,18 @@ public class GamblingSettings
     /// <summary> Strip Roulette on or off. </summary>
     public bool RulesEnabled { get; set; } = true;
 
+    /// <summary>
+    /// 0.5.0 "Enable Autostart" (off by default): Strip Roulette runs in the background whenever no game was started, so its rules can
+    /// strip you at any time, without showing as a running game. Deathstrip takes over when it starts.
+    /// </summary>
+    public bool RouletteAutostart { get; set; }
+
+    /// <summary> 0.5.0: the Strip Roulette titles also show while it only runs in the background. Off by default. </summary>
+    public bool RouletteBackgroundTitle { get; set; }
+
+    /// <summary> 0.5.0: you ticked a rule's Title box yourself, so Stripher never picks one for you again. </summary>
+    public bool TitleRulePicked { get; set; }
+
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<RollRule> Rules { get; set; } = [new RollRule()];
 
@@ -733,6 +816,9 @@ public class GamblingSettings
         => new()
         {
             RulesEnabled = RulesEnabled,
+            RouletteAutostart       = RouletteAutostart,
+            RouletteBackgroundTitle = RouletteBackgroundTitle,
+            TitleRulePicked         = TitleRulePicked,
             Rules        = Rules.Select(r => r.Clone()).ToList(),
             Deathstrip   = Deathstrip.Clone(),
             RollConsent  = RollConsent.Clone(),
@@ -753,9 +839,43 @@ public class GamblingSettings
             r.Normalize();
         }
 
+        // Only one rule shows in the title, and only one others can roll.
+        var shown = false;
+        foreach (var r in Rules)
+        {
+            if (r.ShowInTitle && (shown || r.Who == RollWho.Me))
+                r.ShowInTitle = false;
+            shown |= r.ShowInTitle;
+        }
+
         Deathstrip  ??= new DeathstripSettings();
         Deathstrip.Normalize();
         RollConsent ??= new ConsentSettings();
+    }
+
+    /// <summary> 0.5.0: the rule the "Roll ... to strip me!" title would pick for you: the strip rule others can roll with the best chance. </summary>
+    [JsonIgnore]
+    public RollRule? BestTitleRule
+        => Rules.Where(r => r.CanShowInTitle).OrderByDescending(r => r.Chance).FirstOrDefault();
+
+    /// <summary> 0.5.0: whether any rule could show in the "Roll ... to strip me!" title. </summary>
+    [JsonIgnore]
+    public bool HasTitleRule
+        => Rules.Any(r => r.CanShowInTitle);
+
+    /// <summary> 0.5.0: the rule the title shows: the ticked one, or (until you tick one yourself) the best one. Null when there's none. </summary>
+    [JsonIgnore]
+    public RollRule? TitleRule
+        => Rules.FirstOrDefault(r => r.ShowInTitle && r.CanShowInTitle) ?? (TitleRulePicked ? null : BestTitleRule);
+
+    /// <summary> 0.5.0: ticks the best rule for the title, unless one is ticked or you picked one yourself. </summary>
+    public bool AutoPickTitleRule()
+    {
+        if (TitleRulePicked || Rules.Any(r => r.ShowInTitle) || BestTitleRule is not { } best)
+            return false;
+
+        best.ShowInTitle = true;
+        return true;
     }
 }
 
@@ -771,11 +891,27 @@ public enum ReactionTrigger
     StepUndone,
 }
 
-/// <summary> What a reaction does. </summary>
+/// <summary> What a reaction does. Saved by number, so new ones go at the end. </summary>
 public enum ReactionKind
 {
     Emote,
     Text,
+
+    /// <summary> 0.5.0: change one of your Moodles or presets (Moodles plugin). </summary>
+    Moodle,
+}
+
+/// <summary> 0.5.0: what a Moodles reaction does. Saved by number, so new ones go at the end. </summary>
+public enum MoodleAction
+{
+    /// <summary> Apply the Moodle, or apply it again: a Moodle set to increase its stacks gains its stack step. Presets: apply. </summary>
+    Apply,
+
+    /// <summary> Take one stack off the Moodle (removed at its last stack). Not for presets. </summary>
+    Lower,
+
+    /// <summary> Remove the Moodle, or a preset's Moodles. </summary>
+    Remove,
 }
 
 /// <summary> The chat channel a text reaction goes to. Saved by number, so never reorder these. </summary>
@@ -842,6 +978,15 @@ public class Reaction
     public ReactionChannel Channel { get; set; } = ReactionChannel.Emote;
     public string Text { get; set; } = string.Empty;
 
+    /// <summary> 0.5.0, Moodles reactions: the Moodle's or preset's id in Moodles. Empty until one is picked. </summary>
+    public Guid MoodleId { get; set; }
+
+    /// <summary> 0.5.0: <see cref="MoodleId"/> is a Moodles preset, not a single Moodle. </summary>
+    public bool MoodlePreset { get; set; }
+
+    /// <summary> 0.5.0: what to do with the Moodle. </summary>
+    public MoodleAction MoodleDo { get; set; } = MoodleAction.Apply;
+
     /// <summary> Chance in percent that it fires. </summary>
     public int Chance { get; set; } = 100;
 
@@ -859,6 +1004,9 @@ public class Reaction
             MotionOnly      = MotionOnly,
             Channel         = Channel,
             Text            = Text,
+            MoodleId        = MoodleId,
+            MoodlePreset    = MoodlePreset,
+            MoodleDo        = MoodleDo,
             Chance          = Chance,
             CooldownSeconds = CooldownSeconds,
         };
@@ -868,7 +1016,7 @@ public class Reaction
 [Serializable]
 public class ReactionSet
 {
-    public const int MinGap = 2;
+    public const int MinGap = 1;
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<Reaction> Entries { get; set; } = [];
@@ -906,6 +1054,8 @@ public class ReactionSet
             e.CooldownSeconds = Math.Clamp(e.CooldownSeconds, 0, 3600);
             if (!e.Slot.IsGear())
                 e.Slot = ManagedSlot.Body;
+            if (!Enum.IsDefined(e.MoodleDo) || e.MoodlePreset && e.MoodleDo == MoodleAction.Lower)
+                e.MoodleDo = MoodleAction.Apply;
         }
 
         GapSeconds   = Math.Clamp(GapSeconds, MinGap, 600);

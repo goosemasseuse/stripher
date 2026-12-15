@@ -14,13 +14,25 @@ namespace Stripher.Windows;
 /// </summary>
 public sealed class FlavourWindow : Window
 {
-    private static readonly Vector4 Green = new(0.4f, 0.9f, 0.4f, 1f);
+    private static Vector4 Mint => ThemePalette.Current.Go;
     private static readonly Vector4 Red   = new(1f, 0.4f, 0.4f, 1f);
 
     private readonly Plugin _plugin;
     private DeathstripSettings? _settings;
     private string _newRoll = string.Empty;
     private string _newLose = string.Empty;
+
+    /// <summary> 0.5.0: the main window's theme (pink tabs and title bar, rounded corners). </summary>
+    private readonly StripherTheme _theme = new();
+
+    public override void PreDraw()
+    {
+        ThemePalette.Update(_plugin.Configuration);
+        _theme.Push();
+    }
+
+    public override void PostDraw()
+        => _theme.Pop();
 
     public FlavourWindow(Plugin plugin)
         : base("Deathstrip Flavour Texts###StripherFlavourTexts")
@@ -83,7 +95,7 @@ public sealed class FlavourWindow : Window
         ImGui.SetNextItemWidth(-ImGui.GetFrameHeight() - style.ItemSpacing.X);
         var enter = ImGui.InputTextWithHint("##new", "A new line...", ref newLine, Reaction.MaxTextLength, ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.SameLine();
-        ImGui.PushStyleColor(ImGuiCol.Text, Green);
+        ImGui.PushStyleColor(ImGuiCol.Text, Mint);
         var add = ImGuiComponents.IconButton("##add", FontAwesomeIcon.Plus);
         ImGui.PopStyleColor();
         if (ImGui.IsItemHovered())

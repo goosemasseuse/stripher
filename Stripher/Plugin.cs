@@ -41,6 +41,9 @@ public sealed class Plugin : IDalamudPlugin
     public AdvancedDyePreview DyePreview { get; }
     public StandardDyePreview StandardDyePreview { get; }
     public HonorificIpc Honorific { get; }
+
+    /// <summary> 0.5.0: Moodles, for Moodles reactions. </summary>
+    public MoodlesIpc Moodles { get; }
     public EmoteCatalog Emotes { get; }
     public JobCatalog Jobs { get; }
     public LifetimeRecords Records { get; }
@@ -95,6 +98,7 @@ public sealed class Plugin : IDalamudPlugin
         Controller.Paused = () => DyePreview.Active || StandardDyePreview.Active;
 
         Honorific = new HonorificIpc(PluginInterface);
+        Moodles   = new MoodlesIpc(PluginInterface);
         Emotes    = new EmoteCatalog(DataManager);
         Controller.Emotes    = Emotes;
         Records              = new LifetimeRecords(PluginInterface, Log);
@@ -130,7 +134,7 @@ public sealed class Plugin : IDalamudPlugin
         RollWatcher = new RollWatcher(ChatGui, ObjectTable, Log);
         RollWatcher.Rolled += Controller.OnRoll;
         Controller.CurrentTarget = () => TargetManager.Target;
-        Reactions = new ReactionRunner(Configuration, Controller, Framework, ClientState, Condition, DataManager, Log);
+        Reactions = new ReactionRunner(Configuration, Controller, Framework, ClientState, Condition, DataManager, Log, Moodles, ObjectTable);
 
         ConfigWindow = new ConfigWindow(this, DataManager);
         WindowSystem.AddWindow(ConfigWindow);
