@@ -56,7 +56,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     // Emote rows whose "Times" box is under the mouse or being typed in: those show the plain number instead of "100,000".
     private readonly HashSet<Guid> _rawCountRows = [];
 
-    // Gil and piece boxes under the mouse or being typed in: those show the plain number instead of "1,000,000".
+    // Gil and stage boxes under the mouse or being typed in: those show the plain number instead of "1,000,000".
     private readonly HashSet<uint> _rawNumberFields = [];
 
     // Search text of the Penumbra option group dropdown that is open.
@@ -400,7 +400,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     /// <summary>
     /// The block at the top: two lines. First the state (a colored shield), the template in use, plugin checks and the buttons on the
-    /// right; then where you are, your job, what a piece costs and the session. Details are in each part's tooltip.
+    /// right; then where you are, your job, what a stage costs and the session. Details are in each part's tooltip.
     /// </summary>
     /// <summary> The two status lines, in the header's card (0.5.0). </summary>
     private void DrawStatusLines()
@@ -452,7 +452,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
         DrawPanicButton();
 
-        // ---- line 2: location, job, damage per piece, session
+        // ---- line 2: location, job, damage per stage, session
         DrawStatusLine2();
     }
 
@@ -712,11 +712,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     }
 
-    /// <summary> The icon of the damage readout: a heartbeat, so it differs from the pink broken heart of Damage/Piece. </summary>
+    /// <summary> The icon of the damage readout: a heartbeat, so it differs from the pink broken heart of Damage/Stage. </summary>
     internal const FontAwesomeIcon DamageIcon = FontAwesomeIcon.Heartbeat;
 
     /// <summary>
-    /// Damage towards the next piece, such as "150/200". Callers only draw it while combat damage drives the session (also while
+    /// Damage towards the next stage, such as "150/200". Callers only draw it while combat damage drives the session (also while
     /// emotes land during the fight): <see cref="StripController.DamageDriving"/>.
     /// </summary>
     internal void DrawDamageItem()
@@ -788,7 +788,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         return name.Length == 0 ? "?" : char.ToUpperInvariant(name[0]) + name[1..];
     }
 
-    /// <summary> What one piece costs here, right now: the active template's threshold times the multipliers that apply. </summary>
+    /// <summary> What one stage costs here, right now: the active template's threshold times the multipliers that apply. </summary>
     internal void DrawThresholdHere()
     {
         var (shown, help) = DamagePerPiece(_plugin);
@@ -801,7 +801,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.SetTooltip(help);
     }
 
-    /// <summary> Damage per piece as shown ("25% HP", or a range with jitter) and its breakdown. Also used by the server info bar. </summary>
+    /// <summary> Damage per stage as shown ("25% HP", or a range with jitter) and its breakdown. Also used by the server info bar. </summary>
     internal static (string Shown, string Help) DamagePerPiece(Plugin plugin)
     {
         var _config  = plugin.Configuration;
@@ -817,7 +817,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         string Show(double v)
             => percent ? $"{v:0.#}% HP" : $"{v:N0} HP";
 
-        // With jitter, the range a piece can cost: the jitter band goes on the threshold before the multipliers.
+        // With jitter, the range a stage can cost: the jitter band goes on the threshold before the multipliers.
         var band  = settings.Jitter ? percent ? settings.JitterPercent : settings.JitterStaticHp : 0;
         var mul   = content * roleMul;
         var shown = band > 0
@@ -2671,7 +2671,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
               + "Each row keeps its own count, so strip and redress emotes don't affect each other's counts.\n"
               + "A redress emote only counts while something is off.");
             ImGui.TableNextColumn();
-            ImGui.TextDisabled("Pieces");
+            ImGui.TextDisabled("Stages");
             Help($"Exactly: this many stages run (or are redressed), 1 to {EmoteThreshold.MaxPieces}.\n"
               + "Everything: every stage left runs, or everything goes back on (the same as Redress).");
             ImGui.TableNextColumn();
@@ -3634,7 +3634,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
               + "Every enabled entry that matches a trade applies. Strips and redresses cancel out: Strip 2 and Redress 1 runs one stage.\n"
               + "Everything wins over a number of stages, and Strip Everything with Redress Everything cancel out.");
             ImGui.TableNextColumn();
-            ImGui.TextDisabled("Pieces");
+            ImGui.TextDisabled("Stages");
             Help($"Exactly: this many stages, 0 to {GilThreshold.MaxPieces}. Everything: every stage. Not used by the pot actions.");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Consent");

@@ -269,11 +269,11 @@ public class ConsentSettings
         => new() { Enforce = Enforce, PolicyId = PolicyId };
 }
 
-/// <summary> A timer: a piece every so long, give or take a random spread. </summary>
+/// <summary> A timer: a stage every so long, give or take a random spread. </summary>
 [Serializable]
 public class PerformanceTiming
 {
-    /// <summary> The shortest wait between two pieces, in seconds (0.5.0: was 3, now the same 1 the timer box allows). </summary>
+    /// <summary> The shortest wait between two stages, in seconds (0.5.0: was 3, now the same 1 the timer box allows). </summary>
     public const int MinIntervalSeconds = 1;
 
     /// <summary> The biggest number either box takes, in its unit. </summary>
@@ -282,7 +282,7 @@ public class PerformanceTiming
     public int Interval { get; set; } = 30;
     public TimeUnit IntervalUnit { get; set; } = TimeUnit.Seconds;
 
-    /// <summary> Up to this much more or less, picked anew for each piece. </summary>
+    /// <summary> Up to this much more or less, picked anew for each stage. </summary>
     public int Jitter { get; set; }
 
     public TimeUnit JitterUnit { get; set; } = TimeUnit.Seconds;
@@ -337,7 +337,7 @@ public class PerformanceTiming
     }
 }
 
-/// <summary> A dance (Performance Mode, 0.4.0): while you do this emote, pieces come off on its own timer. </summary>
+/// <summary> A dance (Performance Mode, 0.4.0): while you do this emote, stages run on its own timer. </summary>
 [Serializable]
 public class DanceEntry : PerformanceTiming
 {
@@ -359,7 +359,7 @@ public class DanceEntry : PerformanceTiming
 }
 
 /// <summary>
-/// Performance Mode (0.4.0): pieces come off on a timer, for stripteases. It only runs after you start it (/stripher perform, the
+/// Performance Mode (0.4.0): stages run on a timer, for stripteases. It only runs after you start it (/stripher perform, the
 /// Perform button, or a dance set to start it), and stops by itself once you're fully stripped. While it runs, the timer follows what
 /// you're doing: a listed dance uses its own timing; anything else uses the "no emote" timing (these fields), if that's on.
 /// </summary>
@@ -430,7 +430,7 @@ public enum RollWho
     Others,
 }
 
-/// <summary> One Strip Roulette rule (Gambling Mode, 0.4.0): "When anyone rolls between 69 and 420, redress 2 pieces". </summary>
+/// <summary> One Strip Roulette rule (Gambling Mode, 0.4.0): "When anyone rolls between 69 and 420, redress 2 stages". </summary>
 [Serializable]
 public class RollRule
 {
@@ -448,7 +448,7 @@ public class RollRule
     /// <summary> The high end for Between. </summary>
     public int Value2 { get; set; } = 999;
 
-    /// <summary> Put pieces back on instead of taking them off. </summary>
+    /// <summary> Redress stages instead of running them. </summary>
     public bool Redress { get; set; }
 
     public bool Everything { get; set; }
@@ -466,7 +466,7 @@ public class RollRule
         => Enabled && !Redress && Who != RollWho.Me;
 
     /// <summary>
-    /// 0.5.0: how much this rule strips you, to pick between rules that match the same roll: everything first, then the most pieces.
+    /// 0.5.0: how much this rule strips you, to pick between rules that match the same roll: everything first, then the most stages.
     /// Redress rules come after every strip rule, the smallest redress first.
     /// </summary>
     [JsonIgnore]
@@ -531,7 +531,7 @@ public class RollRule
             _                      => $"under {Value}",
         };
 
-    /// <summary> The rule as a sentence, for chat: "When anyone rolls under 500, strip 1 piece". </summary>
+    /// <summary> The rule as a sentence, for chat: "When anyone rolls under 500, strip 1 stage". </summary>
     public string Sentence()
         => $"When {(Who == RollWho.Me ? "I roll" : Who == RollWho.Others ? "someone else rolls" : "anyone rolls")} {RollText()}, "
          + $"{(Redress ? "redress" : "strip")} {(Everything ? "everything" : $"{Pieces} stage{(Pieces == 1 ? "" : "s")}")}";

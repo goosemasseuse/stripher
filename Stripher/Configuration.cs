@@ -510,7 +510,7 @@ public class EmoteThreshold
     public int Count { get; set; } = DefaultCount;
     public bool Enabled { get; set; } = true;
 
-    /// <summary> Reaching Count puts the last piece that came off back on, instead of taking one off. </summary>
+    /// <summary> Reaching Count redresses the last stage that ran, instead of running one. </summary>
     public bool Redress { get; set; }
 
     /// <summary> The consent policy that decides whose emotes count for this row (0.4.0), when its section enforces consent. </summary>
@@ -518,10 +518,10 @@ public class EmoteThreshold
 
     public const int MaxPieces = 999;
 
-    /// <summary> Strip or redress every piece when the count is reached, instead of <see cref="Pieces"/> (0.4.0). </summary>
+    /// <summary> Strip or redress every stage when the count is reached, instead of <see cref="Pieces"/> (0.4.0). </summary>
     public bool Everything { get; set; }
 
-    /// <summary> How many pieces come off (or go back on) when the count is reached (0.4.0; always 1 before). </summary>
+    /// <summary> How many stages run (or are redressed) when the count is reached (0.4.0; always 1 before). </summary>
     public int Pieces { get; set; } = 1;
 
     public EmoteThreshold Clone()
@@ -543,10 +543,10 @@ public enum TitleUnit
 [Serializable]
 public class TitleSet
 {
-    /// <summary> Shown when something takes you closer to the next piece coming off, or takes one off. </summary>
+    /// <summary> Shown when something takes you closer to the next stage running, or runs one. </summary>
     public StripTitleStyle StripTitle { get; set; } = new();
 
-    /// <summary> Shown when something takes you closer to the next piece going back on, or puts one back. </summary>
+    /// <summary> Shown when something takes you closer to the next stage being redressed, or redresses one. </summary>
     public RedressTitleStyle RedressTitle { get; set; } = new();
 
     public TitleSet Clone()
@@ -1148,7 +1148,7 @@ public enum GilAction
     AddToRedressPots,
 }
 
-/// <summary> One row of a gil threshold table, read as: when I (receive / pay) (amount), (strip / redress / add to pots) (pieces). </summary>
+/// <summary> One row of a gil threshold table, read as: when I (receive / pay) (amount), (strip / redress / add to pots) (stages). </summary>
 [Serializable]
 public class GilThreshold
 {
@@ -1167,7 +1167,7 @@ public class GilThreshold
     public int Amount { get; set; } = DefaultAmount;
     public GilAction Action { get; set; } = GilAction.Strip;
 
-    /// <summary> Strip or redress every piece, instead of <see cref="Pieces"/>. </summary>
+    /// <summary> Strip or redress every stage, instead of <see cref="Pieces"/>. </summary>
     public bool Everything { get; set; }
 
     public int Pieces { get; set; } = 1;
@@ -1620,10 +1620,10 @@ public class Configuration : IPluginConfiguration
     /// <summary> Redress when someone raises you where you fell. </summary>
     public bool RedressOnRevive { get; set; }
 
-    /// <summary> Healing in combat takes damage back off and, past the piece in progress, puts pieces back on one at a time. </summary>
+    /// <summary> Healing in combat takes damage back off and, past the stage in progress, redresses stages one at a time. </summary>
     public bool RedressOnHeal { get; set; }
 
-    /// <summary> With <see cref="RedressOnHeal"/>: healing only takes damage off the piece in progress and never puts a piece back. </summary>
+    /// <summary> With <see cref="RedressOnHeal"/>: healing only takes damage off the stage in progress and never redresses a stage. </summary>
     public bool HealOnlySlowsStripping { get; set; }
 
     /// <summary> With <see cref="RedressOnHeal"/>: once fully stripped in a session, healing does nothing until you redress. </summary>
@@ -1637,7 +1637,7 @@ public class Configuration : IPluginConfiguration
     public float HealMultiplierInUse
         => Math.Clamp(HealMultiplier, MinMultiplier, MaxMultiplier);
 
-    /// <summary> Stripping options: dying takes every piece off that's left (0.3.0). </summary>
+    /// <summary> Stripping options: dying runs every stage that's left (0.3.0). </summary>
     public bool StripOnDeath { get; set; }
 
     /// <summary> With <see cref="RedressOnHeal"/>: healing out of combat counts too (natural regen included). </summary>
@@ -1724,7 +1724,7 @@ public class Configuration : IPluginConfiguration
     /// <summary> Master switch for the server info bar entry. On by default (0.4.0; off before); the stats under it keep their own ticks. </summary>
     public bool DtrEnabled { get; set; } = true;
 
-    /// <summary> Show the damage per piece in the server info bar only while you're in combat (0.4.0). </summary>
+    /// <summary> Show the damage per stage in the server info bar only while you're in combat (0.4.0). </summary>
     public bool DtrPieceCombatOnly { get; set; } = true;
 
     public bool DtrStatus { get; set; } = true;

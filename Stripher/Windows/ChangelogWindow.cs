@@ -19,11 +19,11 @@ public sealed class ChangelogWindow : Window
     [
         ("New in 0.6.0",
         [
-            "Overhauled Strip Templates: configuring a strip tempalte & order has been greatly streamlined and simplified. Now it actually makes sense lol. Strip orders are now a simple list of stages that runs from top to bottom, one stage per trigger, and Redress goes back up. What you see is exactly what you get, i.e. the order things happen in (Strip Templates tab).",
+            "Overhauled Strip Templates: configuring a strip template & order has been greatly streamlined and simplified. Now it actually makes sense lol. Strip orders are now a simple list of stages that run from top to bottom, one stage per trigger, and Redress goes back up. What you see is exactly what you get, i.e. the order things happen in (Strip Templates tab).",
             "Main Changes & Linked Changes: each stage has a Main Change and can have zero, one or more Linked Changes that happen at the same time. Each change can select an item slot and what happens to it: Take Off, Swap or Add Item, Set Mod Option(s), Toggle Mod On/Off, Set or Change Dyes, Toggle Visor, Hide Weapon or Show Weapon. Use the same slot in as many stages as you like.",
-            "Set or Change Dyes: a new change type that can simply change the dye of the item you're wearing or can be added as a linked changed to other main changes or linked changes. On Body (Mod) it can dye several gear slots in one go, like Body, Hands and Feet for piercings, nails and toenails.",
+            "Set or Change Dyes: a new change type that can simply change the dye of the item you're wearing or can be added as a linked change to other main changes or linked changes. On Body (Mod) it can dye several gear slots in one go, like Body, Hands and Feet for piercings, nails and toenails.",
             "Stage Preview: a per stage preview has been added via the new eye button, it live previews your exact look at that exact stage, yeeting the need to preview your strip order one step at a time. Click it again to end the preview. Dye dropdowns and advanced dyes work during a preview too, so you can live preview dye an item that only shows after another item needs to be taken off.",
-            "Fill with Basic Strip: one click populate newly created template with all the gear items you could possibly wear for those simple strip only tempaltes! Adds one Take Off stage per gear slot, then Hide Weapon, to start from.",
+            "Fill with Basic Strip: one click populate newly created templates with all the gear items you could possibly wear for those simple strip only templates! Adds one Take Off stage per gear slot, then Hide Weapon, to start from.",
             "Pins: with Randomize Order turned on, pinned stages keep their place, and stages that change the same slot always keep their order.",
         ]),
         ("Changed in 0.6.0",
@@ -33,7 +33,7 @@ public sealed class ChangelogWindow : Window
             "Stages, not pieces: emote, gil and Strip Roulette entries, Performance Mode and the damage threshold count stages now, and the server info bar shows \"Stage 3/12\".",
             "Passed Over Stages: a stage that only takes off slots that are already empty is passed over instead of using up a trigger. Any other change always runs, so a Swap or Add Item can put something on an empty slot. Its card says when a stage was passed over, and why.",
             "Hide Weapon is now a stage you can place anywhere, instead of a tick for the very last step, and Show Weapon brings it back.",
-            "Strip target is now called Take Off To, and each Take Off change can pick its own.",
+            "\"Strip target\" is now called \"Take Off To\", and each Take Off change can pick its own target.",
             "Stripher codes now start with STRIPHER2. Older STRIPHER1 codes still import and are converted.",
         ]),
         ("New in 0.5.0",

@@ -153,7 +153,7 @@ public class ModeTitleSettings
     public string Template(ModeTitleKind kind)
         => UseCustom.GetValueOrDefault(kind) && CustomText(kind).Trim().Length > 0 ? CustomText(kind) : DefaultText(kind);
 
-    /// <summary> "Stripping in 5 minutes": the next piece's countdown, in steps. </summary>
+    /// <summary> "Stripping in 5 minutes": the next stage's countdown, in steps. </summary>
     public string PerformanceText(double secondsLeft)
     {
         var (amount, unit) = PerformanceStep(secondsLeft);

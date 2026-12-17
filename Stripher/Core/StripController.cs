@@ -491,7 +491,7 @@ public sealed partial class StripController : IDisposable
         ShowProgressTitle(false, stepped ? 0 : Math.Max(1, (long)Math.Ceiling(s.Threshold - s.Accumulator)), TitleUnit.Hp, throttle: true);
     }
 
-    /// <summary> Every whole threshold of damage counted takes a piece off (the rest carries over). True if any did. </summary>
+    /// <summary> Every whole threshold of damage counted runs a stage (the rest carries over). True if any did. </summary>
     private bool CrossThresholds(Session s)
     {
         var stepped = false;
@@ -499,7 +499,7 @@ public sealed partial class StripController : IDisposable
         {
             stepped        =  true;
             s.Accumulator -= s.Threshold;
-            // A piece that healing was about to put back stays off instead.
+            // A stage that healing was about to redress stays run (it isn't redressed after all).
             Cause = ReactionSource.Damage;
             if (s.PendingUndos > 0)
                 s.PendingUndos--;
@@ -521,9 +521,9 @@ public sealed partial class StripController : IDisposable
 
     /// <summary>
     /// Live edits (0.3.0): when the damage threshold or a multiplier that applies to the session changes on the settings window, the
-    /// piece in progress and every piece after it (and the pieces already off, for healing back) cost the new amount at once. The
-    /// thresholds are scaled by the change, so a jittered piece keeps its jitter, and the damage already counted stays. If that damage
-    /// now covers the piece in progress, it comes off. Content type and job are still the ones the session started with.
+    /// stage in progress and every stage after it (and the stages already run, for healing back) cost the new amount at once. The
+    /// thresholds are scaled by the change, so a jittered stage keeps its jitter, and the damage already counted stays. If that damage
+    /// now covers the stage in progress, it runs. Content type and job are still the ones the session started with.
     /// </summary>
     private void FollowThresholdEdits(Session s)
     {
@@ -542,16 +542,16 @@ public sealed partial class StripController : IDisposable
         s.PoolThresholds.Clear();
         foreach (var t in pools)
             s.PoolThresholds.Push(t);
-        _log.Information($"Damage threshold changed during the session: the piece in progress now needs {s.Threshold:F0} HP (x{scale:F2}).");
+        _log.Information($"Damage threshold changed during the session: the stage in progress now needs {s.Threshold:F0} HP (x{scale:F2}).");
 
         if (!s.Complete && !MarkCompleteIfDone(s) && CrossThresholds(s))
             ShowProgressTitle(false, 0, TitleUnit.Hp);
     }
 
     /// <summary>
-    /// HP went up in combat ("Redress when healed"). Healing takes damage back off the piece in progress. Unless "Healing only slows
-    /// stripping" is on, healing past the start of that piece goes on into the one before: the last piece that came off is put back,
-    /// with that piece's damage threshold full, and so on up to fully dressed. Overheal never raises HP, so it never counts.
+    /// HP went up in combat ("Redress when healed"). Healing takes damage back off the stage in progress. Unless "Healing only slows
+    /// stripping" is on, healing past the start of that stage goes on into the one before: the last stage that ran is redressed,
+    /// with that stage's damage threshold full, and so on up to fully dressed. Overheal never raises HP, so it never counts.
     /// </summary>
     /// <summary> Set by the plugin: whether <see cref="HealWatcher"/> sees heals, so self healing can be told apart. </summary>
     public Func<bool>? HealSourcesKnown { get; set; }
@@ -629,8 +629,8 @@ public sealed partial class StripController : IDisposable
         if (before == (s.Accumulator, s.PendingSteps, s.PendingUndos))
             return;
 
-        // Titles: a piece put back is a redress; otherwise the countdown to the next piece going back on (only while something is
-        // off and healing can put pieces back), or else to the next one coming off, which healing just pushed further away.
+        // Titles: a stage redressed is a redress; otherwise the countdown to the next stage being redressed (only while something is
+        // off and healing can redress stages), or else to the next one running, which healing just pushed further away.
         if (s.PendingSteps < before.PendingSteps || s.PendingUndos > before.PendingUndos)
             ShowProgressTitle(true, 0, TitleUnit.Hp);
         else if (!_config.HealOnlySlowsStripping && PiecesOff > 0)
@@ -668,7 +668,7 @@ public sealed partial class StripController : IDisposable
             else
                 return; // fully dressed: the rest of the heal has nothing to undo
 
-            // Back into the previous piece's pool, full, and the rest of the heal comes off it.
+            // Back into the previous stage's pool, full, and the rest of the heal comes off it.
             s.Threshold   = s.PoolThresholds.Count > 0 ? s.PoolThresholds.Pop() : NextThreshold(s.BaseThreshold, s.Template) * s.Multiplier;
             s.Accumulator = s.Threshold;
         }
@@ -792,8 +792,8 @@ public sealed partial class StripController : IDisposable
     }
 
     /// <summary>
-    /// A redress emote row: its own count, and when it reaches its number the last piece that came off goes back on. With nothing to
-    /// put back (no session, or every piece back on), the count stays where it is, like strip emotes once you're fully stripped.
+    /// A redress emote row: its own count, and when it reaches its number the last stage that ran is redressed. With nothing to
+    /// put back (no session, or every stage redressed), the count stays where it is, like strip emotes once you're fully stripped.
     /// </summary>
     private void OnRedressEmote(IPlayerCharacter player, EmoteThresholdSet set, EmoteThreshold row, uint id)
     {
@@ -818,7 +818,7 @@ public sealed partial class StripController : IDisposable
         Cause = ReactionSource.Emotes;
         ShowProgressTitle(true, 0, TitleUnit.Turns);
 
-        // 0.4.0: a row can put several pieces back, or everything (the same as Redress: the session ends).
+        // 0.4.0: a row can redress several stages, or everything (the same as Redress: the session ends).
         if (row.Everything)
         {
             if (_pending != null)
@@ -883,8 +883,8 @@ public sealed partial class StripController : IDisposable
     private DateTime _titleSentAt = DateTime.MinValue;
 
     /// <summary>
-    /// Progress towards the next piece coming off (strip) or going back on (redress), from damage, healing, emotes or gil: shows that
-    /// direction's title, if it's ticked. <paramref name="left"/> is what's still needed, in <paramref name="unit"/>; 0 means the piece
+    /// Progress towards the next stage running (strip) or being redressed (redress), from damage, healing, emotes or gil: shows that
+    /// direction's title, if it's ticked. <paramref name="left"/> is what's still needed, in <paramref name="unit"/>; 0 means the stage
     /// just came off or went back on. With <paramref name="throttle"/> (damage and healing), a countdown waits until a second has passed
     /// since the last title, so a fight doesn't send a new title for every hit.
     /// </summary>
@@ -1038,7 +1038,7 @@ public sealed partial class StripController : IDisposable
     private static string Pieces(int n)
         => n == 1 ? "a stage" : $"{n} stages";
 
-    /// <summary> Pieces that are off or about to come off, minus those about to go back on. </summary>
+    /// <summary> Stages run or about to run, minus those about to be redressed. </summary>
     private int PiecesOff
         => _pending?.EmoteSteps ?? (_session is { } s ? s.StepsTaken + s.PendingSteps - s.PendingUndos : 0);
 
@@ -1049,10 +1049,10 @@ public sealed partial class StripController : IDisposable
     /// <summary>
     /// Gil changed hands in a trade (from <see cref="GilWatcher"/>): positive when you received it, negative when you paid it. Every
     /// enabled row of the table in use that matches applies at once:
-    /// - Strip and Redress rows add up and cancel each other out (Strip 2 and Redress 1 strip one piece). "Everything" wins over any
-    ///   number of pieces; Strip Everything and Redress Everything together cancel out.
+    /// - Strip and Redress rows add up and cancel each other out (Strip 2 and Redress 1 run one stage). "Everything" wins over any
+    ///   number of stages; Strip Everything and Redress Everything together cancel out.
     /// - Pot rows add the whole amount to the strip pots or the redress pots (each ticked pot fills on its own). A full Single Item pot
-    ///   takes one piece off (or puts one back) for each time it filled, and keeps what's over; a full Full Outfit pot strips (or
+    ///   runs one stage (or redresses one) for each time it filled, and keeps what's over; a full Full Outfit pot strips (or
     ///   redresses) everything and keeps what's over. Strip pots don't fill while you're fully stripped, and redress pots only fill
     ///   while something is off, like strip and redress emotes.
     /// Like emotes, gil ignores the content type and role ticks and multipliers.
@@ -1169,7 +1169,7 @@ public sealed partial class StripController : IDisposable
         if (stripAll && redressAll)
             stripAll = redressAll = false;
 
-        // Titles: a piece coming off or going back on, or else how much gil a pot still needs.
+        // Titles: a stage running or being redressed, or else how much gil a pot still needs.
         if (stripAll || (!redressAll && strip > redress))
             ShowProgressTitle(false, 0, TitleUnit.Gil);
         else if (redressAll || redress > strip)
@@ -1213,7 +1213,7 @@ public sealed partial class StripController : IDisposable
         }
     }
 
-    /// <summary> Gil still needed for the next piece from these pots: the Single Item pot if it's ticked, otherwise the Full Outfit pot. </summary>
+    /// <summary> Gil still needed for the next stage from these pots: the Single Item pot if it's ticked, otherwise the Full Outfit pot. </summary>
     private static long? PotLeft(GilPot single, GilPot full)
         => single.Enabled ? single.Amount - single.Filled : full.Enabled ? full.Amount - full.Filled : null;
 
@@ -1240,7 +1240,7 @@ public sealed partial class StripController : IDisposable
         return times;
     }
 
-    /// <summary> Takes off up to <paramref name="count"/> pieces (int.MaxValue: everything left), starting a session if needed. </summary>
+    /// <summary> Runs up to <paramref name="count"/> stages (int.MaxValue: everything left), starting a session if needed. </summary>
     private void QueueGilSteps(IPlayerCharacter player, int count, string what, List<string> notes)
     {
         var tail = notes.Count > 0 ? " " + string.Join(" ", notes) : string.Empty;
@@ -1279,11 +1279,11 @@ public sealed partial class StripController : IDisposable
             Print(count == int.MaxValue ? $"{what}: everything comes off.{tail}" : $"{what}: {Pieces(n)} {(n == 1 ? "runs" : "run")}.{tail}");
     }
 
-    /// <summary> Takes every piece that's left off, one step after another, starting a session if needed. </summary>
+    /// <summary> Runs every stage that's left, one after another, starting a session if needed. </summary>
     private void StripEverything(IPlayerCharacter player, string what)
         => QueueGilSteps(player, int.MaxValue, what, []);
 
-    /// <summary> Puts back up to <paramref name="count"/> of the pieces that are off. </summary>
+    /// <summary> Redresses up to <paramref name="count"/> of the stages that ran. </summary>
     private void RedressGilSteps(int count, string what, List<string> notes)
     {
         var tail = notes.Count > 0 ? " " + string.Join(" ", notes) : string.Empty;
@@ -1824,8 +1824,8 @@ public sealed partial class StripController : IDisposable
     }
 
     /// <summary>
-    /// Out of combat, with every piece on and nothing queued: why the session should end now, or null to keep it. Combat always keeps
-    /// it (the caller checks), and so does damage building up towards the first piece while you're still where you took it.
+    /// Out of combat, with every stage redressed and nothing queued: why the session should end now, or null to keep it. Combat always keeps
+    /// it (the caller checks), and so does damage building up towards the first stage while you're still where you took it.
     /// - Healing or redress emotes put everything back on and no damage is counted: it ends.
     /// - Damage is counted but nothing came off (or everything went back on): in the overworld (fields, towns, housing: anywhere
     ///   that isn't a duty) it ends after 10 seconds out of combat, since fights there come and go. In duties and PvP it ends only
@@ -1836,7 +1836,7 @@ public sealed partial class StripController : IDisposable
 
     /// <summary>
     /// Out of combat (the caller checks), why the session should end now, or null to keep it. It only ends with nothing off and nothing
-    /// queued, whatever damage is counted towards the next piece. Then:
+    /// queued, whatever damage is counted towards the next stage. Then:
     /// - duties and PvP keep it until you've left the zone where it last saw damage (or started), since more damage is likely soon;
     /// - sanctuaries (cities, housing, inns, resting areas) end it at once, unless the last damage was in a field;
     /// - open world field zones, and sanctuaries reached after damage in a field, end it after 30 seconds out of combat.

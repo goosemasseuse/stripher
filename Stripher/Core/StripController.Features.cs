@@ -351,11 +351,11 @@ public sealed partial class StripController
     public GamblingSettings GamblingInUse
         => _config.GamblingFor(TemplateInUse);
 
-    /// <summary> Seconds until the timer takes the next piece off, while Performance Mode runs. </summary>
+    /// <summary> Seconds until the timer runs the next stage, while Performance Mode runs. </summary>
     public double? PerformanceNextIn
         => PerformanceActive && _perfTiming != null ? Math.Max(0, (_nextPerformanceStep - DateTime.UtcNow).TotalSeconds) : null;
 
-    /// <summary> Whether every piece is off in the running session (not a preview). </summary>
+    /// <summary> Whether every stage has run in the running session (not a preview). </summary>
     public bool IsFullyStripped
         => !_previewing && _session is { Complete: true, PendingUndos: 0 };
 
@@ -532,7 +532,7 @@ public sealed partial class StripController
         _nextPerformanceStep = DateTime.UtcNow.AddSeconds(_random.Next(min, max + 1));
     }
 
-    /// <summary> Seconds a dance keeps its timing after a piece came off, since the redraw can stop the emote. </summary>
+    /// <summary> Seconds a dance keeps its timing after a stage ran, since the redraw can stop the emote. </summary>
     private const double DanceGraceSeconds = 10;
 
     private const uint PausedKey  = uint.MaxValue;
@@ -569,7 +569,7 @@ public sealed partial class StripController
     /// <summary> Follows the timing for <paramref name="emote"/>, announcing a change. </summary>
     private void ResolvePerformance(uint emote)
     {
-        // Right after a piece comes off, the redraw may have stopped the dance: keep its timing for a moment so you can dance on.
+        // Right after a stage runs, the redraw may have stopped the dance: keep its timing for a moment so you can dance on.
         if (emote == 0 && _perfKey is not (0 or PausedKey or UnknownKey) && (DateTime.UtcNow - LastWriteAt).TotalSeconds < DanceGraceSeconds)
             emote = _perfKey;
 
@@ -704,7 +704,7 @@ public sealed partial class StripController
         Print("Deathstrip: game ended.");
     }
 
-    /// <summary> Strip or redress some pieces, or everything, for a dice game. </summary>
+    /// <summary> Strip or redress some stages, or everything, for a dice game. </summary>
     private void ApplyDiceOutcome(IPlayerCharacter player, bool redress, bool everything, int pieces, string what)
     {
         Cause = Game == GamblingGame.Deathstrip ? ReactionSource.Deathstrip : ReactionSource.Roulette;
@@ -765,7 +765,7 @@ public sealed partial class StripController
         if (!g.RulesEnabled)
             return;
 
-        // 0.5.0: when several rules match, the one that strips you the most wins (everything, then the most pieces; redress rules
+        // 0.5.0: when several rules match, the one that strips you the most wins (everything, then the most stages; redress rules
         // come after every strip rule, the smallest redress first). Equal rules go by their order in the list.
         var matches = g.Rules.Where(r => r.Enabled && r.Counts(mine) && r.Matches(roll)).OrderByDescending(r => r.Strength).ToList();
         if (matches.Count > 0)
@@ -881,7 +881,7 @@ public sealed partial class StripController
     public string? PreviewTemplateName
         => Previewing ? _session!.Template.Name : null;
 
-    /// <summary> Pieces the preview has taken off so far, and whether everything is off. </summary>
+    /// <summary> Stages the preview has run so far, and whether everything is off. </summary>
     public (int Steps, bool Complete) PreviewProgress
         => Previewing ? (_session!.StepsTaken + _session.PendingSteps - _session.PendingUndos, _session.Complete) : (0, false);
 
