@@ -534,7 +534,7 @@ public class RollRule
     /// <summary> The rule as a sentence, for chat: "When anyone rolls under 500, strip 1 piece". </summary>
     public string Sentence()
         => $"When {(Who == RollWho.Me ? "I roll" : Who == RollWho.Others ? "someone else rolls" : "anyone rolls")} {RollText()}, "
-         + $"{(Redress ? "redress" : "strip")} {(Everything ? "everything" : $"{Pieces} piece{(Pieces == 1 ? "" : "s")}")}";
+         + $"{(Redress ? "redress" : "strip")} {(Everything ? "everything" : $"{Pieces} stage{(Pieces == 1 ? "" : "s")}")}";
 
     public RollRule Clone()
         => new()

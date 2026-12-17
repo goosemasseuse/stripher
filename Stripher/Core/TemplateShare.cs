@@ -21,13 +21,19 @@ public sealed class NotSharedAttribute : Attribute;
 
 /// <summary>
 /// Stripher codes (0.4.0): a strip template packed into one line of text, the way Glamourer, Penumbra and Honorific share theirs.
-/// The code is "STRIPHER1:" followed by Base64 of the gzipped JSON of a <see cref="SharePayload"/>. The JSON is made by reflection
+/// The code is "STRIPHER2:" (0.6.0; "STRIPHER1:" before, still imported) followed by Base64 of the gzipped JSON of a <see cref="SharePayload"/>. The JSON is made by reflection
 /// over every public property, like the config file, minus the ones marked <see cref="NotSharedAttribute"/> and the [JsonIgnore]
 /// ones. A code made by an older version still imports: settings it doesn't have take their defaults.
 /// </summary>
 public static class TemplateShare
 {
-    public const string Prefix        = "STRIPHER1:";
+    /// <summary>
+    /// 0.6.0: "STRIPHER2:", for templates with a Strip Order of stages. Older versions say a "STRIPHER2:" code is from a newer version
+    /// instead of importing it without its Strip Order. "STRIPHER1:" codes still import, and their slot list is converted.
+    /// </summary>
+    public const string Prefix        = "STRIPHER2:";
+
+    public const string OldPrefix     = "STRIPHER1:";
     /// <summary> Exported files are .strip; .stripher (the first 0.4.0 test build) still imports. </summary>
     public const string FileExtension = ".strip";
 
@@ -37,7 +43,7 @@ public static class TemplateShare
     public sealed class SharePayload
     {
         /// <summary> Raised only if a later version changes the meaning of what's here, so it can convert old codes. </summary>
-        public int Format { get; set; } = 1;
+        public int Format { get; set; } = 2;
 
         /// <summary> The Stripher version that made the code (for the import message only). </summary>
         public string? MadeWith { get; set; }
@@ -117,15 +123,17 @@ public static class TemplateShare
         var code = new string((text ?? string.Empty).Where(c => !char.IsWhiteSpace(c)).ToArray());
         if (code.StartsWith(PolicyShare.PrefixRoot, StringComparison.OrdinalIgnoreCase))
             throw new FormatException("That's a consent policy code. Import it on the Consent tab.");
-        if (!code.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+        var prefix = code.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) ? Prefix
+            : code.StartsWith(OldPrefix, StringComparison.OrdinalIgnoreCase) ? OldPrefix : null;
+        if (prefix == null)
             throw new FormatException(code.StartsWith("STRIPHER", StringComparison.OrdinalIgnoreCase)
                 ? "This Stripher code was made by a newer version of Stripher. Update Stripher to import it."
-                : "That isn't a Stripher code. Stripher codes start with \"STRIPHER1:\".");
+                : "That isn't a Stripher code. Stripher codes start with \"STRIPHER2:\" (or \"STRIPHER1:\" from before 0.6.0).");
 
         SharePayload? payload;
         try
         {
-            payload = Unpack<SharePayload>(code, Prefix);
+            payload = Unpack<SharePayload>(code, prefix);
         }
         catch (Exception ex)
         {

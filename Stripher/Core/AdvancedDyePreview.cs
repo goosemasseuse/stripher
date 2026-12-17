@@ -22,11 +22,16 @@ public sealed class AdvancedDyePreview : IDisposable
 
     private int        _objectIndex;
     private SlotValue  _before;
+    private ulong      _item;
     private JObject?   _dyesBefore;
     private bool       _swapped;
     private bool       _closeGlamourer;
 
-    public ReplaceStage? Stage { get; private set; }
+    public StripChange? Stage { get; private set; }
+
+    /// <summary> The item being dyed: the change's own, or the one in the slot at that point. </summary>
+    public ulong ItemId
+        => _item;
     public ManagedSlot Slot { get; private set; }
 
     /// <summary> Whether Glamourer's window could be opened on you (older Glamourer versions can't do it over IPC). </summary>
@@ -61,7 +66,7 @@ public sealed class AdvancedDyePreview : IDisposable
 
     /// <summary> Start editing. Returns why it can't, or null when it started. </summary>
     /// <param name="glamourerWasOpen"> Whether Glamourer's window was already open. If it wasn't, ending closes it again. </param>
-    public string? Start(ManagedSlot slot, ReplaceStage stage, bool glamourerWasOpen)
+    public string? Start(ManagedSlot slot, StripChange stage, bool glamourerWasOpen)
     {
         if (Active)
             End(save: false);
@@ -82,7 +87,9 @@ public sealed class AdvancedDyePreview : IDisposable
         _objectIndex = idx;
         _before      = before;
         _dyesBefore  = AdvancedDyes.Filter(AdvancedDyes.MaterialsOf(state), k => AdvancedDyes.IsForSlot(k, slot));
-        _swapped     = before.ItemId != stage.ItemId || before.Stain1 != stage.Stain1 || before.Stain2 != stage.Stain2;
+        // 0.6.0: a change that doesn't pick its own item dyes the one the Strip Order has in the slot by then, or the one you wear.
+        _item        = stage.ShownItemId != 0 ? stage.ShownItemId : before.ItemId;
+        _swapped     = before.ItemId != _item || before.Stain1 != stage.Stain1 || before.Stain2 != stage.Stain2;
         Stage        = stage;
         Slot         = slot;
 
@@ -91,7 +98,7 @@ public sealed class AdvancedDyePreview : IDisposable
             // Wear the stage's item with its dyes, then its advanced dyes (after the item, which drops the slot's old ones).
             if (_swapped)
             {
-                var r = _glamourer.SetItem(idx, (byte)slot, stage.ItemId, stage.Stain1, stage.Stain2, 0, GlamourerIpc.FlagOnce);
+                var r = _glamourer.SetItem(idx, (byte)slot, _item, stage.Stain1, stage.Stain2, 0, GlamourerIpc.FlagOnce);
                 if (r != GlamourerEc.Success)
                 {
                     Stage = null;
@@ -160,7 +167,7 @@ public sealed class AdvancedDyePreview : IDisposable
                 else
                 {
                     saved = -1;
-                    Print($"Couldn't read the advanced dyes from Glamourer ({ec}); the stage keeps its old ones.");
+                    Print($"Couldn't read the advanced dyes from Glamourer ({ec}); the change keeps its old ones.");
                 }
             }
 

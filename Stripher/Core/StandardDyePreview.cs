@@ -29,6 +29,7 @@ public sealed class StandardDyePreview : IDisposable
 
     private int       _objectIndex;
     private SlotValue _before;
+    private ulong     _item;
     private JObject?  _dyesBefore;
     private bool      _alive;
 
@@ -37,7 +38,7 @@ public sealed class StandardDyePreview : IDisposable
     private (byte, byte) _wanted;
     private long         _wantedSince;
 
-    public ReplaceStage? Stage { get; private set; }
+    public StripChange? Stage { get; private set; }
     public ManagedSlot Slot { get; private set; }
 
     /// <summary> Which dye channel's dropdown is open: 1 or 2. </summary>
@@ -69,14 +70,14 @@ public sealed class StandardDyePreview : IDisposable
         => Stage = null;
 
     /// <summary> Whether this stage's dropdown for this channel is the one being previewed. </summary>
-    public bool IsFor(ReplaceStage stage, int channel)
+    public bool IsFor(StripChange stage, int channel)
         => Active && ReferenceEquals(Stage, stage) && Channel == channel;
 
     /// <summary> Start previewing when a dye dropdown opens. Does nothing (and returns false) when a preview isn't possible. </summary>
-    public bool Start(ManagedSlot slot, ReplaceStage stage, int channel)
+    public bool Start(ManagedSlot slot, StripChange stage, int channel)
     {
         End();
-        if (stage.ItemId == 0 || _blocked() || !_glamourer.IsAvailable || _objects.LocalPlayer is not { } player)
+        if (_blocked() || !_glamourer.IsAvailable || _objects.LocalPlayer is not { } player)
             return false;
 
         var idx = player.ObjectIndex;
@@ -86,6 +87,10 @@ public sealed class StandardDyePreview : IDisposable
 
         _objectIndex = idx;
         _before      = before;
+        // 0.6.0: a change that doesn't pick its own item dyes the one the Strip Order has in the slot by then, or the one you wear.
+        _item        = stage.ShownItemId != 0 ? stage.ShownItemId : before.ItemId;
+        if (_item == 0)
+            return false;
         _dyesBefore  = AdvancedDyes.Filter(AdvancedDyes.MaterialsOf(state), k => AdvancedDyes.IsForSlot(k, slot));
         Stage        = stage;
         Slot         = slot;
@@ -143,7 +148,7 @@ public sealed class StandardDyePreview : IDisposable
 
         try
         {
-            var r = _glamourer.SetItem(_objectIndex, (byte)Slot, stage.ItemId, stains.Item1, stains.Item2, 0, GlamourerIpc.FlagOnce);
+            var r = _glamourer.SetItem(_objectIndex, (byte)Slot, _item, stains.Item1, stains.Item2, 0, GlamourerIpc.FlagOnce);
             if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
             {
                 _log.Debug($"Dye preview: Glamourer refused the item ({r}).");

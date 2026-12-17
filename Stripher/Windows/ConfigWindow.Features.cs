@@ -84,7 +84,7 @@ public sealed partial class ConfigWindow
             {
                 ImGui.SameLine();
                 ImGui.AlignTextToFramePadding();
-                ImGui.TextColored(Pink, $"{(c.PerformanceFollowing is { } f && f != "no emote" ? $"{f}: " : string.Empty)}next piece in {PerformanceTiming.CountdownText(next)}");
+                ImGui.TextColored(Pink, $"{(c.PerformanceFollowing is { } f && f != "no emote" ? $"{f}: " : string.Empty)}next stage in {PerformanceTiming.CountdownText(next)}");
             }
             else if (performance && c.PerformanceWaiting)
             {
@@ -162,7 +162,7 @@ public sealed partial class ConfigWindow
         }
 
         Help("A dance is any emote you pick, usually a looping one like /dance or /stepdance. Each has its own timing.\n"
-          + $"After a piece comes off, a dance keeps its timing for a few seconds even if the outfit change stopped the emote,\n"
+          + $"After a stage runs, a dance keeps its timing for a few seconds even if the outfit change stopped the emote,\n"
           + "so you can start dancing again without losing your place.");
 
         if (ImGui.BeginTable("##dances", 7, ImGuiTableFlags.SizingFixedFit))
@@ -178,7 +178,7 @@ public sealed partial class ConfigWindow
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Emote");
             ImGui.TableNextColumn();
-            ImGui.TextDisabled("Take a piece off every");
+            ImGui.TextDisabled("Run a stage every");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("+/-");
             Help("With +/- above 0, each wait is picked at random within that much of it, so it's harder to predict.\n"
@@ -198,7 +198,7 @@ public sealed partial class ConfigWindow
                 changed          = true;
             }
 
-            Tooltip(p.NoEmoteEnabled ? "On: without a listed dance, pieces come off on this timer." : "Off: without a listed dance, nothing comes off.");
+            Tooltip(p.NoEmoteEnabled ? "On: without a listed dance, stages run on this timer." : "Off: without a listed dance, nothing comes off.");
             ImGui.TableNextColumn();
             ImGui.TableNextColumn();
             ImGui.AlignTextToFramePadding();
@@ -371,7 +371,7 @@ public sealed partial class ConfigWindow
         ImGui.Unindent();
         bool add;
         if (g.Rules.Count == 0)
-            add = EmptyState("rollRules", FontAwesomeIcon.Dice, "No Strip Roulette rules yet. A rule says which rolls take pieces off or put them back on.", "Add your first rule");
+            add = EmptyState("rollRules", FontAwesomeIcon.Dice, "No Strip Roulette rules yet. A rule says which rolls run strip stages or redress them.", "Add your first rule");
         else
         {
             ImGui.PushStyleColor(ImGuiCol.Text, Mint);
@@ -402,7 +402,7 @@ public sealed partial class ConfigWindow
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Then");
             ImGui.TableNextColumn();
-            ImGui.TextDisabled("Pieces");
+            ImGui.TextDisabled("Stages");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Title");
             Help("The rule the \"Roll under 500 to strip me!\" title shows (Titles tab > Mode Titles). Only one rule can be ticked,\n"
@@ -648,7 +648,7 @@ public sealed partial class ConfigWindow
             changed |= NumberField("deathPieces", d.Pieces, v => d.Pieces = (int)v, 1, RollRule.MaxPieces, 1, "999");
             ImGui.SameLine();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted(d.Pieces == 1 ? "piece" : "pieces");
+            ImGui.TextUnformatted(d.Pieces == 1 ? "stage" : "stages");
         }
 
         ImGui.EndDisabled();
@@ -934,17 +934,20 @@ public sealed partial class ConfigWindow
     {
         var c = _plugin.Controller;
         ImGui.PushID("preview");
-        const string about = "Try this template on your current outfit, a step at a time, without combat or anyone's help.\n"
+        const string about = "Try this template's Strip Order on your current outfit, a stage at a time, without combat or anyone's help.\n"
+          + "The eye button on a stage shows you after that stage straight away (Stage Preview).\n"
+          + "Previews use the order as listed, even with Randomize Order on.\n"
           + "Nothing else strips you during a preview, and it doesn't count towards your stats, titles or reactions.\n"
+          + "You can use the dye dropdowns and advanced dyes during a preview, on the outfit it shows.\n"
           + "End it to get dressed again.";
 
         if (!c.Previewing)
         {
-            ImGui.BeginDisabled(c.SessionActive);
+            ImGui.BeginDisabled(c.SessionActive || t.StripOrder.Count == 0);
             ImGui.PushStyleColor(ImGuiCol.Text, Lavender);
             var start = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Eye, " Strip Preview");
             ImGui.PopStyleColor();
-            if (start)
+            if (start && t.StripOrder.Count > 0)
                 c.StartPreview(t);
             ImGui.EndDisabled();
             Tooltip(c.SessionActive ? "A strip session is running. Redress first." : about);
@@ -956,31 +959,49 @@ public sealed partial class ConfigWindow
         if (c.PreviewTemplateName != t.Name)
             ImGui.TextColored(Yellow, $"Previewing \"{c.PreviewTemplateName}\".");
 
+        // 0.6.0: while a dye preview borrows a slot, the preview's buttons wait, so the two never change the same slot at once.
+        var busy = c.PreviewBusy;
+        ImGui.BeginDisabled(busy);
         ImGui.BeginDisabled(steps <= 0);
-        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.StepBackward, " Put Back"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.StepBackward, " Previous Stage"))
             c.PreviewBack();
         ImGui.EndDisabled();
-        Tooltip("Put the last step back on.");
+        Tooltip("Undo the last stage, as Redress would.");
         ImGui.SameLine();
         ImGui.BeginDisabled(complete);
-        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.StepForward, " Next Step"))
+        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.StepForward, " Next Stage"))
             c.PreviewNext();
         ImGui.EndDisabled();
-        Tooltip("Take the next step, as one damage threshold would.");
+        Tooltip("Run the next stage, as one trigger would.");
         ImGui.SameLine();
         var auto = c.PreviewAutoEvery;
         if (ImGuiComponents.IconButtonWithText(auto == null ? FontAwesomeIcon.Play : FontAwesomeIcon.Pause, auto == null ? " Auto-play" : " Pause"))
             c.PreviewAuto(auto == null ? 2 : null);
-        Tooltip("Take a step every 2 seconds until everything is off.");
+        Tooltip("Run a stage every 2 seconds until the last one.");
         ImGui.SameLine();
         ImGui.PushStyleColor(ImGuiCol.Text, Red);
         if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Stop, " End Preview"))
             c.EndPreview();
         ImGui.PopStyleColor();
         Tooltip("End the preview and get dressed again.");
+        ImGui.EndDisabled();
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextColored(Pink, complete ? $"Fully stripped after {steps} step(s)." : $"{steps} step(s) taken.");
+        if (busy)
+        {
+            ImGui.TextColored(Yellow, "Dye preview open: pick a dye, save or cancel to go on.");
+            ImGui.SameLine();
+        }
+
+        var at = c.PreviewStageIndex(t);
+        ImGui.TextColored(Pink, at is >= 0
+            ? $"After stage {at + 1} of {t.StripOrder.Count}{(complete && at == t.StripOrder.Count - 1 ? ": fully stripped" : string.Empty)}."
+            : complete ? "Fully stripped." : "Nothing run yet.");
+        if (at is >= 0 && at < t.StripOrder.Count && c.PassedOverReason(t, t.StripOrder[at.Value]) is { } why)
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(Grey, $"(stage {at + 1} passed over: {why})");
+        }
         ImGui.PopID();
     }
 
@@ -996,10 +1017,10 @@ public sealed partial class ConfigWindow
 
     private static readonly (ReactionSource Source, string Label, string Tip)[] ReactionSources =
     [
-        (ReactionSource.Damage, "Damage", "Pieces that come off from damage in combat. Off by default."),
-        (ReactionSource.Healing, "Healing", "Pieces that healing puts back on (Redress when healed). Off by default."),
-        (ReactionSource.Emotes, "Emotes", "Pieces that emote thresholds take off or put back on."),
-        (ReactionSource.Gil, "Gil", "Pieces that gil thresholds and pots take off or put back on."),
+        (ReactionSource.Damage, "Damage", "Stages that damage in combat runs. Off by default."),
+        (ReactionSource.Healing, "Healing", "Stages that healing redresses (Redress when healed). Off by default."),
+        (ReactionSource.Emotes, "Emotes", "Stages that emote thresholds run or redress."),
+        (ReactionSource.Gil, "Gil", "Stages that gil thresholds and pots run or redress."),
         (ReactionSource.Deathstrip, "Gambling Mode: Deathstrip", "Losing a Deathstrip game."),
         (ReactionSource.Roulette, "Gambling Mode: Strip Roulette", "Strip Roulette rules that strip or redress you."),
         (ReactionSource.Death, "Death", "Fully stripping or redressing when you die, are revived or respawn. Off by default."),
@@ -1009,7 +1030,7 @@ public sealed partial class ConfigWindow
     private void DrawReactionsTab()
     {
         var changed = false;
-        InfoCard("reactions", "Perform an emote, say a line or change your Moodles when a piece comes off or goes back on, or when you're fully stripped or redressed. "
+        InfoCard("reactions", "Perform an emote, say a line or change your Moodles when a stage runs or is redressed, when an item comes off or goes back on, or when you're fully stripped or redressed. "
           + "Strip previews don't fire reactions.", full: true);
         var on = _config.ReactionsEnabled;
         if (ImGui.Checkbox("Enable Reactions", ref on))
@@ -1023,7 +1044,7 @@ public sealed partial class ConfigWindow
         // 0.4.0: reactions per source.
         if (ImGui.TreeNodeEx("Reaction Sources###reactionSources", ImGuiTreeNodeFlags.SpanAvailWidth))
         {
-            ImGui.TextDisabled("Pick what may set off reactions. A strip or redress step counts for whatever caused it.");
+            ImGui.TextDisabled("Pick what may set off reactions. A strip or redress stage counts for whatever caused it.");
             ImGui.BeginDisabled(!_config.ReactionsEnabled);
             foreach (var (source, label, tip) in ReactionSources)
             {
@@ -1039,7 +1060,7 @@ public sealed partial class ConfigWindow
                         changed = true;
                     }
 
-                    Help("On by default: pieces Performance Mode takes off set off your chat and Moodles reactions.\n"
+                    Help("On by default: stages Performance Mode runs set off your chat and Moodles reactions.\n"
                       + "Emote reactions never happen while Performance Mode runs, so nothing interrupts your dance.");
                 }
 
@@ -1141,13 +1162,13 @@ public sealed partial class ConfigWindow
     private static string TriggerName(ReactionTrigger t)
         => t switch
         {
-            ReactionTrigger.StepTaken      => "Any strip step",
-            ReactionTrigger.StepUndone     => "Any redress step",
-            ReactionTrigger.PieceOff       => "Any item is stripped",
+            ReactionTrigger.StepTaken      => "Any strip stage",
+            ReactionTrigger.StepUndone     => "Any redress stage",
+            ReactionTrigger.PieceOff       => "Any item is taken off",
             ReactionTrigger.PieceOn        => "Any item is redressed",
             ReactionTrigger.FullyStripped  => "I'm fully stripped",
             ReactionTrigger.FullyRedressed => "I'm fully redressed",
-            ReactionTrigger.SlotOff        => "This piece comes off:",
+            ReactionTrigger.SlotOff        => "This slot is taken off:",
             _                              => t.ToString(),
         };
 
@@ -1276,7 +1297,7 @@ public sealed partial class ConfigWindow
             ImGui.TextDisabled("Channel");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Text");
-            Help($"{Reaction.SlotPlaceholder} in a line becomes the piece's name.");
+            Help($"{Reaction.SlotPlaceholder} in a line becomes the name of the slot taken off.");
         }
 
         ImGui.TableNextColumn();

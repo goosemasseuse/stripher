@@ -13,10 +13,29 @@ namespace Stripher.Windows;
 /// </summary>
 public sealed class ChangelogWindow : Window
 {
-    public const string Version = "0.5.0";
+    public const string Version = "0.6.0";
 
     private static readonly (string Heading, string[] Lines)[] Sections =
     [
+        ("New in 0.6.0",
+        [
+            "Overhauled Strip Templates: configuring a strip tempalte & order has been greatly streamlined and simplified. Now it actually makes sense lol. Strip orders are now a simple list of stages that runs from top to bottom, one stage per trigger, and Redress goes back up. What you see is exactly what you get, i.e. the order things happen in (Strip Templates tab).",
+            "Main Changes & Linked Changes: each stage has a Main Change and can have zero, one or more Linked Changes that happen at the same time. Each change can select an item slot and what happens to it: Take Off, Swap or Add Item, Set Mod Option(s), Toggle Mod On/Off, Set or Change Dyes, Toggle Visor, Hide Weapon or Show Weapon. Use the same slot in as many stages as you like.",
+            "Set or Change Dyes: a new change type that can simply change the dye of the item you're wearing or can be added as a linked changed to other main changes or linked changes. On Body (Mod) it can dye several gear slots in one go, like Body, Hands and Feet for piercings, nails and toenails.",
+            "Stage Preview: a per stage preview has been added via the new eye button, it live previews your exact look at that exact stage, yeeting the need to preview your strip order one step at a time. Click it again to end the preview. Dye dropdowns and advanced dyes work during a preview too, so you can live preview dye an item that only shows after another item needs to be taken off.",
+            "Fill with Basic Strip: one click populate newly created template with all the gear items you could possibly wear for those simple strip only tempaltes! Adds one Take Off stage per gear slot, then Hide Weapon, to start from.",
+            "Pins: with Randomize Order turned on, pinned stages keep their place, and stages that change the same slot always keep their order.",
+        ]),
+        ("Changed in 0.6.0",
+        [
+            "Your old strip orders were converted: each template's slots, stages and links were converted to work with the new workflow. Stages will have remained in the order they used to come off, linked steps became Linked Changes, and locked slots are simply left out. Nothing needs redoing.",
+            "Locks, links and sequencing are gone: an item slot that's isn't in any stage stays on, a Linked Change replaces a link, and the list order replaces Interleaved and Consecutive.",
+            "Stages, not pieces: emote, gil and Strip Roulette entries, Performance Mode and the damage threshold count stages now, and the server info bar shows \"Stage 3/12\".",
+            "Passed Over Stages: a stage that only takes off slots that are already empty is passed over instead of using up a trigger. Any other change always runs, so a Swap or Add Item can put something on an empty slot. Its card says when a stage was passed over, and why.",
+            "Hide Weapon is now a stage you can place anywhere, instead of a tick for the very last step, and Show Weapon brings it back.",
+            "Strip target is now called Take Off To, and each Take Off change can pick its own.",
+            "Stripher codes now start with STRIPHER2. Older STRIPHER1 codes still import and are converted.",
+        ]),
         ("New in 0.5.0",
         [
             "Gambling Autostart: turn on Enable Autostart for Deathstrip and a plain /random command by you or your target can now immediately start a game without needing to manually enter gambling mode. Turn it on for Strip Roulette and it will run in the background, its rules can strip you at any time as long as a Deathstrip is not engaged. Deathstrip always takes over from Strip Roulette (Modes tab).",

@@ -92,9 +92,10 @@ public sealed class Plugin : IDalamudPlugin
         Controller.AutomationReloadCount = () => Automation.ReloadCount;
         Controller.AutomationLinksInUse  = () => Configuration.Templates.Any(t => t.AutomationLinks.Count > 0);
 
-        DyePreview = new AdvancedDyePreview(Glamourer, ObjectTable, ClientState, ChatGui, Log, () => Controller.SessionActive);
+        // 0.6.0: dye previews also work during a Strip Preview (never during a real strip session), on the outfit it shows.
+        DyePreview = new AdvancedDyePreview(Glamourer, ObjectTable, ClientState, ChatGui, Log, () => Controller.SessionActive && !Controller.Previewing);
         StandardDyePreview = new StandardDyePreview(Glamourer, ObjectTable, ClientState, ChatGui, Log,
-            () => Controller.SessionActive || DyePreview.Active);
+            () => Controller.SessionActive && !Controller.Previewing || DyePreview.Active);
         Controller.Paused = () => DyePreview.Active || StandardDyePreview.Active;
 
         Honorific = new HonorificIpc(PluginInterface);

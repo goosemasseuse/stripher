@@ -199,7 +199,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         {
             _currentTab = Tab.Settings;
             DrawResettable("general", DrawSettings, "Settings",
-                "This resets the redress and healing options, chat messages, the quick stats window and server info bar settings, sequencing, strip target, keep stripped, automation switching, "
+                "This resets the redress and healing options, chat messages, the quick stats window and server info bar settings, Take Off To, keep stripped, automation switching, "
               + "outfit change detection, step spacing and the synced player panic (back to off). The Enabled switch is left as it is.", () =>
                 {
                     _config.ResetSettings();
@@ -480,7 +480,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             StripStatus.Performing => (FontAwesomeIcon.Music, Pink, "Performing", "Performance Mode is running. /stripher perform stops it."),
             StripStatus.Gambling => (FontAwesomeIcon.Dice, Pink, "Gambling", "Gambling Mode is running. /stripher gamble stops it."),
             StripStatus.FullyStripped => (FontAwesomeIcon.Fire, Pink, "Fully Stripped",
-                "Every piece is off. Redress with the Redress button or /stripher redress."),
+                "Every stage has run. Redress with the Redress button or /stripher redress."),
             StripStatus.Stripping => (FontAwesomeIcon.Fire, Pink, "Stripping", "A strip session is running. Redress with the Redress button or /stripher redress."),
             _ => (FontAwesomeIcon.ShieldAlt, Green, "Armed", "Armed: the strip methods you have on will strip you."),
         };
@@ -557,8 +557,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     c.StartPerformance(style);
                 ImGui.EndDisabled();
                 Tooltip(why ?? (style == PerformanceStyle.Emote
-                    ? "Follow your dances: each listed dance takes pieces off on its own timing while you do it. Same as /stripher perform."
-                    : "A plain timer: pieces come off on the No emote timing, whatever you do. Same as /stripher timer."));
+                    ? "Follow your dances: each listed dance runs stages on its own timing while you do it. Same as /stripher perform."
+                    : "A plain timer: stages run on the No emote timing, whatever you do. Same as /stripher timer."));
             }
 
             ImGui.EndPopup();
@@ -588,7 +588,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             Tooltip(c.ModeBlockedText(performance) ?? string.Empty);
         else if (performance)
             Tooltip(running
-                ? $"Performance Mode is running{(c.PerformanceNextIn is { } n ? $": next piece in {PerformanceTiming.CountdownText(n)}" : string.Empty)}. Click to stop it."
+                ? $"Performance Mode is running{(c.PerformanceNextIn is { } n ? $": next stage in {PerformanceTiming.CountdownText(n)}" : string.Empty)}. Click to stop it."
                 : "Start Performance Mode: pick With Emote or No Emote (Modes tab > Performance Mode).\nSame as /stripher perform and /stripher timer.");
         else
             Tooltip(running
@@ -701,12 +701,12 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         var queued = c.PendingSteps > 0 ? $" (+{c.PendingSteps})" : c.PendingUndos > 0 ? $" (-{c.PendingUndos})" : string.Empty;
-        ImGui.TextColored(Grey, c.SessionComplete ? $"Fully stripped: {c.StepsTaken} steps" : $"Session: {c.StepsTaken} stripped{queued}");
+        ImGui.TextColored(Grey, c.SessionComplete ? $"Fully stripped: stage {c.StagePosition.Total}/{c.StagePosition.Total}" : $"Stage {c.StagePosition.Done}/{c.StagePosition.Total}{queued}");
         Tooltip(c.SessionComplete
-            ? $"Template \"{c.SessionTemplateName}\": fully stripped after {c.StepsTaken} step(s).\n"
+            ? $"Template \"{c.SessionTemplateName}\": fully stripped after {c.StepsTaken} stage(s).\n"
           + (_config.RedressOnHeal && !(_config.HealNoRedressAfterFullStrip || _config.HealOnlySlowsStripping)
-                ? "Damage no longer counts, but healing can put pieces back on." : "Damage no longer counts until you redress.")
-            : $"Template \"{c.SessionTemplateName}\": {c.StepsTaken} step(s) done"
+                ? "Damage no longer counts, but healing can redress stages." : "Damage no longer counts until you redress.")
+            : $"Template \"{c.SessionTemplateName}\": {c.StepsTaken} stage(s) done"
           + (c.PendingSteps > 0 ? $", {c.PendingSteps} queued" : string.Empty)
           + (c.PendingUndos > 0 ? $", {c.PendingUndos} about to go back on" : string.Empty) + ".");
 
@@ -726,7 +726,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         ImGui.SameLine();
         ImGui.TextUnformatted(DamageText(_plugin.Controller));
         ImGui.EndGroup();
-        Tooltip("Damage taken towards the next piece / damage it takes (HP). Shown while combat damage is stripping you.");
+        Tooltip("Damage taken towards the next stage / damage it takes (HP). Shown while combat damage is stripping you.");
     }
 
     internal static string DamageText(StripController c)
@@ -741,7 +741,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             return "Idle";
 
         var queued = c.PendingSteps > 0 ? $" (+{c.PendingSteps})" : c.PendingUndos > 0 ? $" (-{c.PendingUndos})" : string.Empty;
-        return c.SessionComplete ? $"Fully stripped: {c.StepsTaken} steps" : $"Session: {c.StepsTaken} stripped{queued}";
+        return c.SessionComplete ? $"Fully stripped: stage {c.StagePosition.Total}/{c.StagePosition.Total}" : $"Stage {c.StagePosition.Done}/{c.StagePosition.Total}{queued}";
     }
 
     /// <summary> The game's icon for your current job, as tall as a line of text. </summary>
@@ -827,8 +827,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
             => percent ? $"{v:0.#}%" : $"{v:N0}";
 
         var jitter = band > 0 ? $"\nJitter: +/- {(percent ? $"{band:0.#}%" : $"{band:N0} HP")} on the threshold, before the multipliers." : string.Empty;
-        return (shown, "Damage per piece: " + (percent ? "how much damage, as a share of your max HP," : "how much damage")
-          + " you take before one piece or stage comes off.\n\n"
+        return (shown, "Damage per stage: " + (percent ? "how much damage, as a share of your max HP," : "how much damage")
+          + " you take before the next stage runs.\n\n"
           + $"Threshold ({(t.UseDefaultThreshold ? "default" : "template")}): {Show(baseVal)}\n"
           + $"x{content:0.##}  {CategoryName(category)}{(t.UseContentMultiplier ? string.Empty : " (multiplier off in this template)")}\n"
           + $"x{roleMul:0.##}  {(_plugin.Controller.CurrentJob is { } job && _plugin.Jobs.All.FirstOrDefault(j => j.Id == job) is { } info ? info.Name : "no combat job")}{(t.UseRoleMultiplier ? string.Empty : " (multiplier off in this template)")}\n"
@@ -994,8 +994,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
             changed                 = true;
         }
 
-        Help("A small window with what matters most: state, template, damage per piece, strip stage and,\n"
-          + "during a fight, the damage towards the next piece, plus Redress and PANIC Dress! buttons.\n"
+        Help("A small window with what matters most: state, template, damage per stage, strip stage and,\n"
+          + "during a fight, the damage towards the next stage, plus Redress and PANIC Dress! buttons.\n"
           + "Move it, resize it, collapse it with its arrow or close it with its X (which unticks this).\n"
           + "Its contents rearrange to fit: make it wide for one line, narrow and tall for a column, or anything in between.\n"
           + "Also: /stripher stats");
@@ -1192,11 +1192,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
           + "Method settings are kept, so turning it back on picks up where you left off.");
         ImGui.Indent();
         changed |= MethodToggle("Damage based stripping", _config.DamageStripping, v => _config.DamageStripping = v,
-            "Damage in combat takes pieces off (Triggers tab > Default Damage Triggers).");
+            "Damage in combat runs strip stages (Triggers tab > Default Damage Triggers).");
         changed |= MethodToggle("Emote based stripping", _config.EmoteStripping, v => _config.EmoteStripping = v,
-            "Emotes other players use on you take pieces off (Triggers tab > Default Emote Triggers).");
+            "Emotes other players use on you run strip stages (Triggers tab > Default Emote Triggers).");
         changed |= MethodToggle("Gil based stripping", _config.GilStripping, v => _config.GilStripping = v,
-            "Gil traded to or from you takes pieces off or puts them back (Triggers tab > Default Gil Triggers).");
+            "Gil traded to or from you runs strip stages or redresses them (Triggers tab > Default Gil Triggers).");
         changed |= MethodToggle("Performance mode", _config.PerformanceEnabled, v => _config.PerformanceEnabled = v,
             "Auto strip on a timer with or without a dance (Modes tab > Performance Mode).");
         changed |= MethodToggle("Gambling mode", _config.GamblingEnabled, v => _config.GamblingEnabled = v,
@@ -1295,9 +1295,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         Help("Healing you get in combat works like damage in reverse, with the same damage thresholds.\n"
-          + "It first takes damage back off the piece in progress. Healing past that puts the last piece that came off back on,\n"
-          + "with that piece's threshold full, and so on, all the way back to fully dressed.\n"
-          + "Example: at step 3 with 150 / 200 damage, 200 healing takes you back to step 2 with 150 / 200.\n"
+          + "It first takes damage back off the stage in progress. Healing past that redresses the last stage that ran,\n"
+          + "with that stage's threshold full, and so on, all the way back to fully dressed.\n"
+          + "Example: at stage 3 with 150 / 200 damage, 200 healing takes you back to stage 2 with 150 / 200.\n"
           + "Any HP you gain in combat counts (heals, regen, potions, drain). Overheal never raises your HP, so it doesn't count.\n"
           + "Out of combat healing only counts with \"Healing out of combat counts too\" below.\n"
           + "Only damage stripping uses this; emotes have their own redress emotes (Triggers tab).");
@@ -1312,8 +1312,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 changed                        = true;
             }
 
-            Help("Healing only takes damage back off the piece in progress, down to 0, and never puts a piece back on.\n"
-              + "Example: at step 3 with 150 / 200 damage, 200 healing leaves you at step 3 with 0 / 200.");
+            Help("Healing only takes damage back off the stage in progress, down to 0, and never redresses a stage.\n"
+              + "Example: at stage 3 with 150 / 200 damage, 200 healing leaves you at stage 3 with 0 / 200.");
 
             var ooc2 = _config.HealOutOfCombat;
             if (ImGui.Checkbox("Healing out of combat counts too", ref ooc2))
@@ -1334,7 +1334,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 changed                             = true;
             }
 
-            Help("Healing can put pieces back on until you are fully stripped for the first time in a session.\n"
+            Help("Healing can redress stages until you are fully stripped for the first time in a session.\n"
               + "From then on healing does nothing until you redress (by hand or with a redress option above).\n"
               + "Redress emotes still work.");
 
@@ -1394,7 +1394,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             changed = true;
         }
 
-        Help("When you die, every piece left comes off, one after another, as if you'd reached every remaining step.\n"
+        Help("When you die, every stage left runs, one after another.\n"
           + "Only while Stripher is armed: enabled, not in panic, and in a ticked content type and job.\n"
           + "It can't be on together with \"Redress when you die\": ticking one unticks the other.\n"
           + "\"Redress when you respawn\" and \"Redress when someone revives you\" still work afterwards.");
@@ -1459,7 +1459,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             DoubleClick = Activate,
             Before =
             [
-                new(FontAwesomeIcon.Plus, "new", "Create a new template with the default strip order.", false, () =>
+                new(FontAwesomeIcon.Plus, "new", "Create a new template with an empty Strip Order.", false, () =>
                 {
                     created = new StripTemplate { Name = UniqueName("New template") };
                     _config.Templates.Add(created);
@@ -1553,7 +1553,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             changed |= DrawAutomationLinks(t);
 
         // 0.4.0: one section for everything a template can set for itself, each part a sub-section.
-        var custom = (t.UseDefaultSequencing ? 0 : 1) + (t.UseDefaultStripTarget ? 0 : 1);
+        var custom = t.UseDefaultStripTarget ? 0 : 1;
         var ownThresholds = (t.UseDefaultThreshold ? 0 : 1) + (t.UseDefaultEmoteThresholds ? 0 : 1) + (t.UseDefaultGilThresholds ? 0 : 1);
         var ownModes = (t.UseDefaultPerformance ? 0 : 1) + (t.UseDefaultGambling ? 0 : 1);
         var own = custom + ownThresholds + ownModes + (t.UseDefaultTitles ? 0 : 1) + (t.UseDefaultReactions ? 0 : 1);
@@ -1605,177 +1605,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         ImGui.Separator();
-
-        var random = t.RandomizeOrder;
-        if (ImGui.Checkbox("Randomize order at session start", ref random))
-        {
-            t.RandomizeOrder = random;
-            changed          = true;
-        }
-
-        var weapon = t.HideWeaponAtEnd;
-        if (ImGui.Checkbox("Hide weapon as the very last step", ref weapon))
-        {
-            t.HideWeaponAtEnd = weapon;
-            changed           = true;
-        }
-
-        Help("Uses the game's own 'weapon visible' toggle through Glamourer. The weapon stays equipped.");
-
-        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, " Reset to Default Order"))
-        {
-            // Gear slots go back to the default order; Body (Mod) slots keep their own order, after the gear.
-            t.Slots = ManagedSlotExtensions.DefaultOrder.Select(t.Get).Concat(t.Slots.Where(x => x.IsBodyMod)).ToList();
-            t.SortLockedLast();
-            changed = true;
-        }
-
-        ImGui.SameLine();
-        ImGui.PushStyleColor(ImGuiCol.Text, Mint);
-        var addBodyMod = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Body (Mod)##addBodyMod");
-        ImGui.PopStyleColor();
-        if (addBodyMod)
-        {
-            t.AddBodyMod();
-            changed = true;
-        }
-
-        Help("Adds a Body (Mod) item to the strip order. It isn't gear: it changes your bare body mod with Penumbra stages (turn mod options\n"
-          + "or entire mods on/off), and takes its turn in the strip order like any other slot. Add as many as you like.\n"
-          + "\"Set Default\" next to its name picks the body mod its new stages start with. Hold Ctrl and click its trash button to remove it.");
-
-        // Strip Preview (0.4.0), between the order buttons and the slot list.
-        ImGui.Separator();
-        DrawPreview(t);
-        ImGui.Separator();
-        // Column positions are computed from the arrow buttons' size and Dalamud's global UI scale, so the headers line up
-        // with the rows at any font size.
-        var rowStart  = ImGui.GetCursorPosX();
-        var slotTextX = rowStart + 2 * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.X);
-        var lockX     = rowStart + LockColumnOffset * ImGuiHelpers.GlobalScale;
-
-        ImGui.TextDisabled("Order");
-        Tooltip("Use the arrows to move a slot up or down the strip order. The top slot comes off first.");
-        ImGui.SameLine(slotTextX);
-        ImGui.TextDisabled("#. Slot");
-        ImGui.SameLine(lockX);
-        ImGui.TextDisabled("Lock");
-        Help("A locked slot is never taken off or changed, and moves down to the Locked group. Example: lock Neck and Wrists to keep "
-          + "your jewelry on while everything else comes off.");
-
-        // Unlocked slots first, in strip order; locked slots below them (StripTemplate keeps the list sorted that way).
-        var unlocked = t.Slots.Count(x => !x.Locked);
-        var relock   = false;
-        for (var i = 0; i < t.Slots.Count; ++i)
-        {
-            var slot = t.Slots[i];
-            if (i == unlocked)
-            {
-                ImGui.Spacing();
-                ImGui.TextDisabled("Locked (never taken off or changed)");
-            }
-
-            ImGui.PushID(i);
-            if (!slot.Locked)
-            {
-                if (ImGui.ArrowButton("##up", ImGuiDir.Up) && i > 0)
-                {
-                    (t.Slots[i - 1], t.Slots[i]) = (t.Slots[i], t.Slots[i - 1]);
-                    changed = true;
-                }
-
-                ImGui.SameLine();
-                if (ImGui.ArrowButton("##down", ImGuiDir.Down) && i < unlocked - 1)
-                {
-                    (t.Slots[i + 1], t.Slots[i]) = (t.Slots[i], t.Slots[i + 1]);
-                    changed = true;
-                }
-
-                ImGui.SameLine();
-                ImGui.TextUnformatted($"{i + 1,2}. {t.SlotName(slot)}");
-                if (slot.IsBodyMod)
-                {
-                    ImGui.SameLine();
-                    changed |= DrawSetDefaultMod(slot);
-                }
-            }
-            else
-            {
-                ImGui.SetCursorPosX(slotTextX);
-                ImGui.TextDisabled($"    {slot.Slot.DisplayName()}");
-            }
-
-            ImGui.SameLine(lockX);
-            if (slot.IsBodyMod)
-            {
-                // Body (Mod) slots can't be locked (there is nothing to keep on). Their Lock column holds a remove button instead.
-                ImGui.BeginDisabled(!ImGui.GetIO().KeyCtrl);
-                ImGui.PushStyleColor(ImGuiCol.Text, Red);
-                var removeBodyMod = ImGuiComponents.IconButton("##removeBodyMod", FontAwesomeIcon.Trash);
-                ImGui.PopStyleColor();
-                ImGui.EndDisabled();
-                if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                    ImGui.SetTooltip("Remove this Body (Mod) item and its stages. Hold Ctrl while clicking.");
-                ImGui.SameLine();
-                ImGui.SetNextItemWidth(ComboWidth("Strip", "Stages"));
-                ImGui.BeginDisabled();
-                EnumCombo("##mode", StripMode.Replace, _ => { }, ModeName);
-                ImGui.EndDisabled();
-                if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                    ImGui.SetTooltip("Body (Mod) only has stages: there is nothing to take off.");
-                ImGui.Indent(40);
-                changed |= DrawReplaceEditor(t, slot);
-                ImGui.Unindent(40);
-                ImGui.PopID();
-                if (removeBodyMod)
-                {
-                    t.RemoveBodyMod(slot);
-                    changed = true;
-                    break;
-                }
-
-                continue;
-            }
-
-            var locked = slot.Locked;
-            if (ImGui.Checkbox("Lock", ref locked))
-            {
-                slot.Locked = locked;
-                changed     = true;
-                relock      = true;
-            }
-
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(slot.Locked
-                    ? $"Locked: your {slot.Slot.DisplayName()} is never taken off or changed. Untick to add it to the end of the strip order."
-                    : $"Lock your {slot.Slot.DisplayName()} so it is never taken off or changed.");
-
-            if (!slot.Locked)
-            {
-                ImGui.SameLine();
-                ImGui.SetNextItemWidth(ComboWidth("Strip", "Stages"));
-                changed |= EnumCombo("##mode", slot.Mode, v => slot.Mode = v, ModeName);
-
-                if (slot.Mode == StripMode.Strip)
-                {
-                    ImGui.SameLine();
-                    changed |= DrawLinkCombo(t, slot, StageLink.StripStep, 230 * ImGuiHelpers.GlobalScale);
-                }
-                else
-                {
-                    ImGui.Indent(40);
-                    changed |= DrawReplaceEditor(t, slot);
-                    ImGui.Unindent(40);
-                }
-            }
-
-            ImGui.PopID();
-        }
-
-        // Re-sort after drawing, so the list does not change under the loop.
-        if (relock)
-            t.SortLockedLast();
-
+        changed |= DrawStripOrderEditor(t);
         return changed;
     }
 
@@ -1801,26 +1631,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
         Help("These multiply the active damage threshold with the multiplier of the job you're playing.");
 
-        var defSeq = t.UseDefaultSequencing;
-        if (ImGui.Checkbox("Use default sequencing (Settings tab)", ref defSeq))
-        {
-            if (!defSeq)
-                t.Sequencing = _config.Sequencing;
-            t.UseDefaultSequencing = defSeq;
-            changed                = true;
-        }
-
-        Help("Ticked: this template uses the sequencing from the Settings tab.\nUntick to give this template its own sequencing.");
-
-        if (!t.UseDefaultSequencing)
-        {
-            ImGui.Indent();
-            changed |= EnumCombo("Sequencing", t.Sequencing, v => t.Sequencing = v, SequencingName);
-            ImGui.Unindent();
-        }
-
         var defTarget = t.UseDefaultStripTarget;
-        if (ImGui.Checkbox("Use default strip target (Settings tab)", ref defTarget))
+        if (ImGui.Checkbox("Use default Take Off To (Settings tab)", ref defTarget))
         {
             if (!defTarget)
                 t.StripTarget = _config.StripTarget;
@@ -1828,12 +1640,13 @@ public sealed partial class ConfigWindow : Window, IDisposable
             changed                 = true;
         }
 
-        Help("Ticked: this template uses the strip target from the Settings tab.\nUntick to give this template its own strip target.");
+        Help("What this template's Take Off changes empty a slot to, unless a change picks its own.\n"
+          + "Ticked: the Settings tab's Take Off To. Untick to give this template its own.");
 
         if (!t.UseDefaultStripTarget)
         {
             ImGui.Indent();
-            changed |= EnumCombo("Strip target", t.StripTarget, v => t.StripTarget = v, StripTargetName);
+            changed |= EnumCombo("Take Off To", t.StripTarget, v => t.StripTarget = v, StripTargetName);
             ImGui.Unindent();
         }
 
@@ -1871,7 +1684,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             {
                 ImGui.Indent();
                 changed |= DrawSectionConsent($"tdamage{t.Id}", t.DamageConsent, "damage");
-                ImGui.TextUnformatted("Damage needed per strip step");
+                ImGui.TextUnformatted("Damage needed per stage");
                 var v = _config.ThresholdFor(t);
                 if (DrawThresholdEditor(ref v))
                 {
@@ -2135,79 +1948,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
         return changed;
     }
 
-    // ------------------------------------------------------------------ linked steps
-
-    private static string StepName(StripTemplate t, SlotConfig slot, int step)
-        => step == StageLink.StripStep
-            ? $"{t.SlotName(slot)}, {(slot.Mode == StripMode.Strip ? "strip" : "final strip")}"
-            : $"{t.SlotName(slot)}, stage {step + 1}";
-
-    /// <summary>
-    /// "Happens: on its own turn / together with [another slot's step]" for one step of a slot. A linked step waits for its partner
-    /// and then happens in the same strip step.
-    /// </summary>
-    private bool DrawLinkCombo(StripTemplate t, SlotConfig slot, int step, float width)
-    {
-        var link    = StripTemplate.LinkOf(slot, step);
-        var partner = t.Find(link);
-        var preview = link == null || partner == null ? "On its own turn" : $"With {StepName(t, partner, link.Step)}";
-
-        var changed = false;
-        ImGui.SetNextItemWidth(width);
-        if (ImGui.BeginCombo($"##link{step}", preview, ImGuiComboFlags.HeightLarge))
-        {
-            if (ImGui.Selectable("On its own turn", link == null))
-            {
-                SetLink(slot, step, null);
-                changed = true;
-            }
-
-            foreach (var other in t.Slots.Where(x => x != slot && !x.Locked))
-            {
-                var steps = Enumerable.Range(0, other.Mode == StripMode.Replace ? other.Stages.Count : 0).ToList();
-                if (other.HasStep(StageLink.StripStep))
-                    steps.Add(StageLink.StripStep);
-
-                foreach (var otherStep in steps)
-                {
-                    var target = other.LinkTo(otherStep);
-                    if (t.WouldLoop(slot, step, target))
-                        continue;
-
-                    var desc = otherStep >= 0 ? $"  ({other.Stages[otherStep].Describe()})" : string.Empty;
-                    if (ImGui.Selectable($"With {StepName(t, other, otherStep)}{desc}##{other.Slot}.{other.Instance}.{otherStep}",
-                            link != null && link.Is(other, otherStep)))
-                    {
-                        SetLink(slot, step, target);
-                        changed = true;
-                    }
-                }
-            }
-
-            ImGui.EndCombo();
-        }
-
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Make this wait for another slot's step and happen at the same time, in the same strip step.\n"
-              + "Example: Shoes \"stirrups off\" together with Legs \"tights off\".");
-
-        if (link != null && !t.LinkActive(link))
-        {
-            ImGui.SameLine();
-            ImGui.TextColored(Yellow, "(partner locked or gone: happens on its own turn)");
-        }
-
-        return changed;
-    }
-
-    private static void SetLink(SlotConfig slot, int step, StageLink? link)
-    {
-        if (step == StageLink.StripStep)
-            slot.StripLink = link;
-        else
-            slot.Stages[step].Link = link;
-    }
-
     private bool Activate(StripTemplate t)
     {
         if (_config.ActiveTemplateId == t.Id)
@@ -2225,125 +1965,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         return name;
     }
 
-    /// <summary> The gear dropdown's names: Strip, or Stages (StripMode.Replace keeps its old name in saved settings). </summary>
-    private static string ModeName(StripMode m)
-        => m == StripMode.Replace ? "Stages" : "Strip";
-
-    private bool DrawReplaceEditor(StripTemplate t, SlotConfig slot)
-    {
-        var changed = false;
-        if (!ImGui.TreeNode($"Stages ({slot.Stages.Count})###stages"))
-            return false;
-
-        if (slot.IsBodyMod)
-        {
-            // Not gear: there is nothing to strip after the last stage.
-            ImGui.TextDisabled($"Default body mod: {(slot.DefaultMod.Length == 0 ? "not set" : ModName(slot.DefaultMod))}");
-            Help("New stages of this item start with this mod already picked. Change it with \"Set Default\" next to its name.\n"
-              + "You can still pick any mod in each stage.");
-        }
-        else
-        {
-            var final = slot.FinalStrip;
-            if (ImGui.Checkbox("Strip after the last stage", ref final))
-            {
-                slot.FinalStrip = final;
-                changed         = true;
-            }
-
-            Help("Each stage runs once. Without this the slot stays at its last stage; with it the slot ends empty.");
-            if (slot.FinalStrip)
-            {
-                ImGui.SameLine();
-                changed |= DrawLinkCombo(t, slot, StageLink.StripStep, 230 * ImGuiHelpers.GlobalScale);
-            }
-        }
-
-        for (var s = 0; s < slot.Stages.Count; ++s)
-        {
-            var stage = slot.Stages[s];
-            ImGui.PushID(s);
-            ImGui.Separator();
-            // Colored so each stage's start stands out from the one above it.
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(Lavender, $"Stage {s + 1}");
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(ComboWidth("Glamourer item swap", "Penumbra mod on/off", "Penumbra mod option", "Visor"));
-            changed |= EnumCombo("##type", stage.Type, v =>
-            {
-                stage.Type = v;
-                if (slot.IsBodyMod)
-                    PrefillDefaultMod(slot, stage);
-            }, v => v switch
-            {
-                StageType.ItemSwap  => "Glamourer item swap",
-                StageType.ModToggle => "Penumbra mod on/off",
-                StageType.ModOption => "Penumbra mod option",
-                StageType.Visor     => "Visor",
-                _                   => v.ToString(),
-            }, v => StageTypeFits(slot, v));
-            ImGui.SameLine();
-            // The space before "Remove" keeps the trash icon from touching the word (Dalamud only leaves 3 px between them).
-            ImGui.PushStyleColor(ImGuiCol.Text, Red);
-            var remove = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Trash, " Remove##removeStage");
-            ImGui.PopStyleColor();
-            if (remove)
-            {
-                slot.Stages.RemoveAt(s);
-                t.OnStageRemoved(slot, s);
-                ImGui.PopID();
-                changed = true;
-                break;
-            }
-
-            ImGui.TextUnformatted("Happens:");
-            ImGui.SameLine();
-            changed |= DrawLinkCombo(t, slot, s, 260 * ImGuiHelpers.GlobalScale);
-
-            changed |= stage.Type switch
-            {
-                StageType.ItemSwap  => DrawItemStage(slot.Slot, stage),
-                StageType.ModToggle => DrawModToggleStage(stage, slot.IsBodyMod ? slot.DefaultMod : string.Empty),
-                StageType.ModOption => DrawModOptionStage(stage),
-                StageType.Visor     => DrawVisorStage(stage),
-                _                   => false,
-            };
-            ImGui.PopID();
-        }
-
-        ImGui.PushStyleColor(ImGuiCol.Text, Mint);
-        var add = ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, " Add Stage##addStage");
-        ImGui.PopStyleColor();
-        if (add)
-        {
-            // Facewear has no item swap (see StageTypeFits), so its new stages start as a Penumbra mod stage; Body (Mod) starts with a mod option.
-            var stage = new ReplaceStage
-            {
-                Type = slot.IsBodyMod ? StageType.ModOption
-                    : StageTypeFits(slot, StageType.ItemSwap) ? StageType.ItemSwap : StageType.ModToggle,
-            };
-            PrefillDefaultMod(slot, stage);
-            slot.Stages.Add(stage);
-            changed = true;
-        }
-
-        ImGui.TreePop();
-        return changed;
-    }
-
-    /// <summary>
-    /// Which stage types a slot offers. Facewear has no Glamourer item swap: it is a bonus item with its own item list (the Glasses
-    /// sheet) and no dyes, which the item and dye dropdowns don't handle. Body (Mod) isn't gear, so it only has Penumbra stages.
-    /// </summary>
-    private static bool StageTypeFits(SlotConfig slot, StageType type)
-        => type switch
-        {
-            StageType.ItemSwap => slot.Slot.IsGear() && !slot.Slot.IsBonus(),
-            StageType.Visor    => slot.Slot == ManagedSlot.Head,
-            _                  => true,
-        };
-
-    private static bool DrawVisorStage(ReplaceStage stage)
+    private static bool DrawVisorStage(StripChange stage)
     {
         var changed = false;
         ImGui.AlignTextToFramePadding();
@@ -2374,7 +1996,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     /// <summary> Width of the item dropdown, which the two dye dropdowns under it share. Glamourer's EquipmentDrawer.DefaultWidth. </summary>
     private const float ItemRowWidth = 280;
 
-    private bool DrawItemStage(ManagedSlot slot, ReplaceStage stage)
+    private bool DrawItemStage(ManagedSlot slot, StripChange stage)
     {
         // Laid out like Glamourer's equipment panel (Actors tab): the item's icon on the left, as tall as both rows; to its right a
         // searchable item dropdown, and under it one dye dropdown per dye channel the item has (together as wide as the item
@@ -2395,11 +2017,12 @@ public sealed partial class ConfigWindow : Window, IDisposable
     /// The item's icon from the game, like Glamourer's (Glamourer/Gui/UiHelpers.cs, DrawIcon). No item and Smallclothes (NPC), which
     /// has no icon, get an empty rounded square instead.
     /// </summary>
-    private void DrawItemIcon(ManagedSlot slot, ReplaceStage stage, Vector2 size)
+    private void DrawItemIcon(ManagedSlot slot, StripChange stage, Vector2 size)
     {
-        var smallclothes = Configuration.HasSmallclothes(slot) && stage.ItemId == Configuration.SmallclothesId(slot);
+        var shown        = stage.ShownItemId;
+        var smallclothes = Configuration.HasSmallclothes(slot) && shown == Configuration.SmallclothesId(slot);
         uint icon = 0;
-        if (!smallclothes && stage.ItemId is > 0 and < uint.MaxValue && _data.GetExcelSheet<Item>().TryGetRow((uint)stage.ItemId, out var row))
+        if (!smallclothes && shown is > 0 and < uint.MaxValue && _data.GetExcelSheet<Item>().TryGetRow((uint)shown, out var row))
             icon = row.Icon;
 
         if (icon != 0)
@@ -2414,15 +2037,25 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.Dummy(size);
         }
 
-        if (ImGui.IsItemHovered() && stage.ItemId != 0)
-            ImGui.SetTooltip(smallclothes ? SmallclothesName : ItemName(stage.ItemId));
+        if (ImGui.IsItemHovered() && shown != 0)
+            ImGui.SetTooltip(smallclothes ? SmallclothesName : ItemName(shown));
     }
 
-    private bool DrawItemStageRows(ManagedSlot slot, ReplaceStage stage, float rowWidth)
+    private bool DrawItemStageRows(ManagedSlot slot, StripChange stage, float rowWidth)
+    {
+        var changed = ItemCombo(slot, stage, rowWidth);
+        changed |= DrawDyeRows(slot, stage, rowWidth);
+        return changed;
+    }
+
+    /// <summary>
+    /// The dye dropdowns and the advanced dyes button for the item a change dyes: its own (Swap Item), or the one the Strip Order has
+    /// in the slot by then (0.6.0: Set or Change Dyes, on a gear slot or each of a Body (Mod) change's dye slots).
+    /// </summary>
+    private bool DrawDyeRows(ManagedSlot slot, StripChange stage, float rowWidth)
     {
         var changed      = false;
-        var smallclothes = Configuration.HasSmallclothes(slot) && stage.ItemId == Configuration.SmallclothesId(slot);
-        changed |= ItemCombo(slot, stage, rowWidth);
+        var smallclothes = Configuration.HasSmallclothes(slot) && stage.ShownItemId == Configuration.SmallclothesId(slot);
 
         if (smallclothes)
         {
@@ -2432,7 +2065,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             return changed;
         }
 
-        var dyeCount = DyeCount(stage.ItemId);
+        var dyeCount = DyeCount(stage.ShownItemId);
         if (dyeCount == 0)
         {
             ImGui.AlignTextToFramePadding();
@@ -2477,7 +2110,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     /// shows on its Changed Items tab. Glamourer's own "Smallclothes (NPC)" comes first where it exists (Head, Body, Hands, Legs and
     /// Feet; Glamourer/Gui/Equipment/ItemCombo.cs). It isn't in the game's Item sheet.
     /// </summary>
-    private bool ItemCombo(ManagedSlot slot, ReplaceStage stage, float width)
+    private bool ItemCombo(ManagedSlot slot, StripChange stage, float width)
     {
         var smallclothes = Configuration.HasSmallclothes(slot) && stage.ItemId == Configuration.SmallclothesId(slot);
         var name         = smallclothes ? SmallclothesName : ItemName(stage.ItemId);
@@ -2522,13 +2155,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
         // A few thousand items fit in a list fine, but drawing them all every frame is slow, so the list stops at MaxItemRows.
         var changed = false;
+
         foreach (var (itemId, label, itemModel) in matches.Take(MaxItemRows))
         {
             var rowStart = ImGui.GetCursorPosX();
             var rowWidth = ImGui.GetContentRegionAvail().X;
             if (ImGui.Selectable($"{label}##{itemId}", stage.ItemId == itemId))
             {
-                stage.ItemId = itemId;
+                stage.ItemId   = itemId;
                 if (itemId == Configuration.SmallclothesId(slot))
                     (stage.Stain1, stage.Stain2) = ((byte)0, (byte)0);
                 changed = true;
@@ -2558,13 +2192,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
     }
 
     private const int MaxItemRows = 300;
+
     private string _itemFilter = string.Empty;
 
     // ------------------------------------------------------------------ advanced dyes
 
     // Why the last palette button click couldn't start, shown next to that stage's button until the next click.
     private string?       _advancedDyeError;
-    private ReplaceStage? _advancedDyeErrorStage;
+    private StripChange? _advancedDyeErrorStage;
     private bool          _focusAdvancedDyeWindow;
 
     /// <summary>
@@ -2589,7 +2224,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     /// The palette button right of the dye dropdowns, like Glamourer's. It opens the stage's advanced dyes in Glamourer's own panel
     /// (see Core/AdvancedDyePreview.cs). Green when the stage has advanced dyes, yellow while you are editing them.
     /// </summary>
-    private bool DrawAdvancedDyeButton(ManagedSlot slot, ReplaceStage stage)
+    private bool DrawAdvancedDyeButton(ManagedSlot slot, StripChange stage)
     {
         var preview     = _plugin.DyePreview;
         var editingThis = preview.Active && ReferenceEquals(preview.Stage, stage);
@@ -2611,7 +2246,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 : "Open advanced dyes for this item.\nYou wear the item while you edit them in Glamourer's own Advanced Dyes panel; "
                 + "when you're done, your outfit goes back to how it was.";
             if (count > 0)
-                text += $"\n\nThis stage has advanced dyes ({count} row{(count == 1 ? string.Empty : "s")}).\n"
+                text += $"\n\nThis change has advanced dyes ({count} row{(count == 1 ? string.Empty : "s")}).\n"
                       + "Hold Ctrl and right-click to remove them.";
             else if (editingThis)
                 text += "\n\nHold Ctrl and right-click to remove the advanced dyes you're wearing on this item.";
@@ -2646,7 +2281,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         else if (clicked)
         {
             _plugin.StandardDyePreview.End();
-            _advancedDyeError      = stage.ItemId == 0 ? "Pick an item first." : preview.Start(slot, stage, GlamourerWindowOpen());
+            _advancedDyeError      = stage is { Type: ChangeType.SwapItem, ItemId: 0 } ? "Pick an item first." : preview.Start(slot, stage, GlamourerWindowOpen());
             _advancedDyeErrorStage = stage;
             _focusAdvancedDyeWindow = _advancedDyeError == null;
         }
@@ -2679,23 +2314,28 @@ public sealed partial class ConfigWindow : Window, IDisposable
         if (ImGui.Begin("Stripher: Advanced Dyes###StripherAdvancedDyes", ref open, ImGuiWindowFlags.NoCollapse))
         {
             var slotName = preview.Slot.DisplayName();
-            var itemName = stage.IsSmallclothes ? SmallclothesName : ItemName(stage.ItemId);
+            var itemName = preview.ItemId == Configuration.SmallclothesId(preview.Slot) ? SmallclothesName : ItemName(preview.ItemId);
             ImGui.TextUnformatted($"{slotName}: {itemName}");
-            ImGui.TextWrapped("You're wearing this item for now, with this stage's dyes.");
+            ImGui.TextWrapped("You're wearing this item for now, with this change's dyes.");
             // Glamourer has no IPC to open its Advanced Dyes panel or pick its slot, so this says which button to click.
             ImGui.TextColored(Yellow, $"In Glamourer, click the palette button next to {slotName}.");
 
             if (!preview.GlamourerOpened)
                 ImGui.TextColored(Yellow, "Couldn't open Glamourer for you (this needs a newer Glamourer). Open it with /glamourer.");
 
-            if (preview.CurrentItem() is { } now && now.ItemId != stage.ItemId)
+            if (preview.CurrentItem() is { } now && now.ItemId != preview.ItemId)
                 ImGui.TextColored(Yellow, $"You're wearing a different item in {slotName} now. Saved advanced dyes would come from that item.");
 
             ImGui.Separator();
-            if (ImGui.Button("Save to stage and close"))
+            if (ImGui.Button("Save to change and close"))
             {
+                var edited = preview.Stage;
                 if (preview.End(save: true) >= 0)
+                {
                     _config.Save();
+                    if (edited != null)
+                        _plugin.Controller.RequestPreviewRefresh(edited);
+                }
             }
 
             ImGui.SameLine();
@@ -2709,7 +2349,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     }
 
     /// <param name="defaultMod"> What a newly added row starts with: a Body (Mod) item's default body mod, or empty. </param>
-    private bool DrawModToggleStage(ReplaceStage stage, string defaultMod)
+    private bool DrawModToggleStage(StripChange stage, string defaultMod)
     {
         var changed = false;
         ImGui.TextDisabled("Disable these mods, then enable these mods, in your character's collection (temporarily).");
@@ -2754,7 +2394,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         return changed;
     }
 
-    private bool DrawModOptionStage(ReplaceStage stage)
+    private bool DrawModOptionStage(StripChange stage)
     {
         var changed = false;
         var dir     = stage.OptionMod;
@@ -2785,7 +2425,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         {
             ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 520 * ImGuiHelpers.GlobalScale);
             ImGui.TextColored(Yellow, "This mod has options that share a name: " + string.Join("; ", dupeGroups) + ". "
-              + "Penumbra can't tell them apart, so if one of them is turned on when this stage runs, Stripher skips the stage "
+              + "Penumbra can't tell them apart, so if one of them is turned on when this change runs, Stripher skips the change "
               + "(changing it would turn the other off and can break your body). Rename them in Penumbra's Edit Mod tab to fix it.");
             ImGui.PopTextWrapPos();
         }
@@ -2890,182 +2530,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
         return changed;
     }
 
-    /// <summary>
-    /// The "Set Default" button of a Body (Mod) item: pick its body mod from a searchable list. New stages of that item (and stages
-    /// switched to another type) start with it. Every Body (Mod) item has its own default.
-    /// </summary>
-    private bool DrawSetDefaultMod(SlotConfig slot)
-    {
-        if (ImGui.SmallButton("Set Default"))
-            ImGui.OpenPopup("##defaultModPopup");
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(slot.DefaultMod.Length == 0
-                ? "Pick this item's body mod. New stages of this item start with it already chosen."
-                : $"Default body mod: {ModName(slot.DefaultMod)}\nClick to change it. New stages of this item start with it already chosen.");
-
-        var changed = false;
-        ImGui.SetNextWindowSize(new Vector2(350 * ImGuiHelpers.GlobalScale, 0));
-        if (ImGui.BeginPopup("##defaultModPopup"))
-        {
-            RefreshModList();
-            ImGui.TextUnformatted("Default body mod for this item");
-            if (slot.DefaultMod.Length > 0)
-            {
-                ImGui.SameLine();
-                if (ImGui.SmallButton("Clear"))
-                {
-                    slot.DefaultMod = string.Empty;
-                    changed         = true;
-                    ImGui.CloseCurrentPopup();
-                }
-            }
-
-            var dir = slot.DefaultMod;
-            if (ImGui.BeginChild("##defaultModList", new Vector2(0, 300 * ImGuiHelpers.GlobalScale), false))
-            {
-                if (DrawModPicker(ref dir))
-                {
-                    if (slot.Stages.Count > 0 && dir != slot.DefaultMod)
-                    {
-                        // Stages already exist: ask what to do with them once this list has closed.
-                        _defaultModChange = (slot, dir);
-                        _defaultModRemove = false;
-                        _defaultModSwitch = false;
-                    }
-                    else
-                    {
-                        slot.DefaultMod = dir;
-                        foreach (var stage in slot.Stages)
-                            PrefillDefaultMod(slot, stage);
-                        changed = true;
-                    }
-
-                    ImGui.CloseCurrentPopup();
-                }
-            }
-
-            ImGui.EndChild();
-            ImGui.EndPopup();
-        }
-
-        changed |= DrawDefaultModChange(slot);
-        return changed;
-    }
-
-    /// <summary> A new default body mod picked while the item already has stages: what to do with them (both optional). </summary>
-    private (SlotConfig Slot, string Mod)? _defaultModChange;
-
-    private bool _defaultModRemove;
-    private bool _defaultModSwitch;
-
-    private bool DrawDefaultModChange(SlotConfig slot)
-    {
-        if (_defaultModChange is not { } pending || pending.Slot != slot)
-            return false;
-
-        if (!ImGui.IsPopupOpen("Change default body mod?##defaultModChange"))
-            ImGui.OpenPopup("Change default body mod?##defaultModChange");
-
-        var changed = false;
-        if (ImGui.BeginPopupModal("Change default body mod?##defaultModChange", ImGuiWindowFlags.AlwaysAutoResize))
-        {
-            ImGui.TextUnformatted($"New default body mod: {ModName(pending.Mod)}");
-            ImGui.TextUnformatted($"This item already has {slot.Stages.Count} stage{(slot.Stages.Count == 1 ? string.Empty : "s")}. "
-              + "What should happen to them? You can leave both unticked.");
-            ImGui.Spacing();
-            ImGui.Checkbox("Remove all stages", ref _defaultModRemove);
-            ImGui.BeginDisabled(_defaultModRemove);
-            ImGui.Checkbox("Switch the mod in every stage to the new default", ref _defaultModSwitch);
-            ImGui.EndDisabled();
-            Help("Penumbra mod option stages switch to the new mod, and keep their option group and options if the new mod has them.\n"
-              + "Penumbra mod on/off stages switch the old default mod (and empty rows) to the new one; other mods in them stay.");
-            ImGui.Spacing();
-            if (ImGui.Button("OK", new Vector2(100 * ImGuiHelpers.GlobalScale, 0)))
-            {
-                ApplyDefaultModChange(slot, pending.Mod, _defaultModRemove, !_defaultModRemove && _defaultModSwitch);
-                _defaultModChange = null;
-                changed           = true;
-                ImGui.CloseCurrentPopup();
-            }
-
-            ImGui.SameLine();
-            if (ImGui.Button("Cancel", new Vector2(100 * ImGuiHelpers.GlobalScale, 0)))
-            {
-                _defaultModChange = null;
-                ImGui.CloseCurrentPopup();
-            }
-
-            ImGui.EndPopup();
-        }
-        else
-        {
-            // Closed some other way (Escape): nothing changes.
-            _defaultModChange = null;
-        }
-
-        return changed;
-    }
-
-    private void ApplyDefaultModChange(SlotConfig slot, string mod, bool remove, bool switchStages)
-    {
-        var old = slot.DefaultMod;
-        slot.DefaultMod = mod;
-        if (remove)
-        {
-            // Links from other items to these stages go too.
-            var template = _config.Templates.FirstOrDefault(t => t.Slots.Contains(slot));
-            for (var i = slot.Stages.Count - 1; i >= 0; --i)
-            {
-                slot.Stages.RemoveAt(i);
-                template?.OnStageRemoved(slot, i);
-            }
-
-            return;
-        }
-
-        foreach (var stage in slot.Stages)
-        {
-            if (switchStages)
-            {
-                if (stage.Type == StageType.ModOption && stage.OptionMod != mod)
-                {
-                    var groups = _plugin.Penumbra.GetAvailableModSettings(mod);
-                    stage.OptionMod = mod;
-                    if (groups == null || !groups.TryGetValue(stage.OptionGroup, out var g))
-                    {
-                        stage.OptionGroup = string.Empty;
-                        stage.OptionValues.Clear();
-                    }
-                    else
-                    {
-                        stage.OptionValues.RemoveAll(o => !g.Options.Contains(o));
-                    }
-                }
-                else if (stage.Type == StageType.ModToggle)
-                {
-                    for (var i = 0; i < stage.EnableMods.Count; ++i)
-                        if (stage.EnableMods[i] == old || stage.EnableMods[i].Length == 0)
-                            stage.EnableMods[i] = mod;
-                    for (var i = 0; i < stage.DisableMods.Count; ++i)
-                        if (stage.DisableMods[i] == old || stage.DisableMods[i].Length == 0)
-                            stage.DisableMods[i] = mod;
-                }
-            }
-
-            PrefillDefaultMod(slot, stage);
-        }
-    }
-
-    /// <summary>
-    /// Fill a Body (Mod) stage's empty "Mod" dropdown (Penumbra mod option) with the item's default body mod. Never overwrites a mod
-    /// already picked. "Penumbra mod on/off" rows get the default when they are added (see DrawModList).
-    /// </summary>
-    private static void PrefillDefaultMod(SlotConfig slot, ReplaceStage stage)
-    {
-        if (slot.IsBodyMod && slot.DefaultMod.Length > 0 && stage.Type == StageType.ModOption && stage.OptionMod.Length == 0)
-            stage.OptionMod = slot.DefaultMod;
-    }
-
     // ------------------------------------------------------------------ thresholds
 
     private void DrawThresholds()
@@ -3078,7 +2542,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             if (!_config.ActiveTemplate.UseDefaultThreshold)
                 ImGui.TextColored(Yellow, $"Not in use right now: the template \"{_config.ActiveTemplate.Name}\" has its own damage threshold.");
             changed |= DrawSectionConsent("damage", _config.DamageConsent, "damage");
-            ImGui.TextUnformatted("Damage needed per strip step");
+            ImGui.TextUnformatted("Damage needed per stage");
             var threshold = _config.ThresholdFor(new StripTemplate());
             if (DrawThresholdEditor(ref threshold))
             {
@@ -3202,17 +2666,17 @@ public sealed partial class ConfigWindow : Window, IDisposable
             ImGui.TextDisabled("Emote");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Does");
-            Help("Strip: reaching the number takes pieces off (the same steps damage causes).\n"
-              + "Redress: reaching the number puts the last pieces that came off back on.\n"
+            Help("Strip: reaching the number runs the next stages of the Strip Order (the same stages damage runs).\n"
+              + "Redress: reaching the number redresses the last stages that ran.\n"
               + "Each row keeps its own count, so strip and redress emotes don't affect each other's counts.\n"
               + "A redress emote only counts while something is off.");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Pieces");
-            Help($"Exactly: this many pieces come off (or go back on), 1 to {EmoteThreshold.MaxPieces}.\n"
-              + "Everything: every piece comes off, or everything goes back on (the same as Redress).");
+            Help($"Exactly: this many stages run (or are redressed), 1 to {EmoteThreshold.MaxPieces}.\n"
+              + "Everything: every stage left runs, or everything goes back on (the same as Redress).");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Times");
-            Help($"How many times someone must do this emote on you for one strip or redress step.\n"
+            Help($"How many times someone must do this emote on you for one strip or redress stage.\n"
               + $"{EmoteThreshold.MinCount} to {EmoteThreshold.MaxCount:N0}.");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Progress");
@@ -3601,19 +3065,19 @@ public sealed partial class ConfigWindow : Window, IDisposable
         var changed = false;
         ImGui.PushID(id);
         InfoCard("temporaryTitles", "Temporary Honorific titles that show your progress whenever damage, healing, emotes or gil take you closer to the "
-          + "next piece coming off or going back on. {#} is a placeholder for the number being displayed: turns for emotes, HP for damage and healing, gil for pots.");
+          + "next stage running or being redressed. {#} is a placeholder for the number being displayed: turns for emotes, HP for damage and healing, gil for pots.");
         if (!_plugin.Honorific.IsAvailable)
             ImGui.TextColored(Yellow, "Honorific not found: titles need the Honorific plugin.");
         ImGui.Spacing();
 
-        changed |= DrawTitleToggle(set.StripTitle, "strip", "Needs the Honorific plugin. Whenever something takes you closer to the next piece coming off,\n"
+        changed |= DrawTitleToggle(set.StripTitle, "strip", "Needs the Honorific plugin. Whenever something takes you closer to the next stage running,\n"
           + "your title shows what's still needed: \"Strips in 3 Turns\" (emotes), \"Strips after 1,234 HP Lost\" (damage)\n"
-          + "or \"Pay 50,000\uE049 to Strip\" (a strip pot). When a piece comes off it shows \"Stripped!\".\n"
+          + "or \"Pay 50,000\uE049 to Strip\" (a strip pot). When a stage runs it shows \"Stripped!\".\n"
           + "During a fight it changes at most once a second. Then your own title comes back.\n"
           + "Synced players see it too.");
-        changed |= DrawTitleToggle(set.RedressTitle, "redress", "Needs the Honorific plugin. Whenever something takes you closer to the next piece going back on,\n"
+        changed |= DrawTitleToggle(set.RedressTitle, "redress", "Needs the Honorific plugin. Whenever something takes you closer to the next stage being redressed,\n"
           + "your title shows what's still needed: \"Redresses in 3 Turns\" (emotes), \"Redresses after 800 HP Gained\" (healing)\n"
-          + "or \"Pays You 50,000\uE049 to Redress\" (a redress pot). When a piece goes back on it shows \"Redressed!\".\n"
+          + "or \"Pays You 50,000\uE049 to Redress\" (a redress pot). When a stage is redressed it shows \"Redressed!\".\n"
           + "Then your own title comes back. Synced players see it too.");
         ImGui.PopID();
         return changed;
@@ -3750,8 +3214,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
                  {
                      (TitleUnit.Turns, "Emote", "3", "turns left: how many more times that emote is needed"),
                      (TitleUnit.Hp, style.HpSource, "1,234", style is RedressTitleStyle
-                         ? "HP of healing still needed before the last piece goes back on"
-                         : "HP of damage still needed before the next piece comes off"),
+                         ? "HP of healing still needed before the last stage is redressed"
+                         : "HP of damage still needed before the next stage runs"),
                      (TitleUnit.Gil, "Gil", "50,000", "gil the pot still needs (the Single Item pot, or Full Outfit if Single Item is off)"),
                  })
         {
@@ -3785,7 +3249,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         changed |= DrawCustomTitle($"Custom Temporary Title when {done}", "done", style.UseCustomDoneTitle,
             v => style.UseCustomDoneTitle = v, style.CustomDoneTitle ?? string.Empty, v => style.CustomDoneTitle = v, _ => TitleStyle.MaxTitleLength,
             style.DefaultDoneTitle,
-            $"Shown when {(style is RedressTitleStyle ? "a piece goes back on" : "a piece comes off")} (damage, healing, emotes or gil). Up to {TitleStyle.MaxTitleLength} characters.\n"
+            $"Shown when {(style is RedressTitleStyle ? "a stage is redressed" : "a stage runs")} (damage, healing, emotes or gil). Up to {TitleStyle.MaxTitleLength} characters.\n"
           + $"Left empty, \"{style.DefaultDoneTitle}\" is used.");
 
         ImGui.Spacing();
@@ -4089,18 +3553,18 @@ public sealed partial class ConfigWindow : Window, IDisposable
         if (ImGui.TreeNodeEx("Gil Pots###gilPots", ImGuiTreeNodeFlags.Framed | ImGuiTreeNodeFlags.DefaultOpen))
         {
             ImGui.TextColored(Lavender, "Strip Pots");
-            Help(PotsHelp("strip", "Strip", "one piece comes off", "take off several pieces", "everything comes off",
+            Help(PotsHelp("strip", "Strip", "the next stage runs", "run several stages", "every stage left runs",
                 "Strip pots don't fill while you're fully stripped."));
             ImGui.Indent();
-            changed |= DrawPot("stripSingle", "Single Item", set.StripSingle, inUse, "Gil needed to take one piece off.");
+            changed |= DrawPot("stripSingle", "Single Item", set.StripSingle, inUse, "Gil needed to run one stage.");
             changed |= DrawPot("stripFull", "Full Outfit", set.StripFull, inUse, "Gil needed to take everything off.");
             ImGui.Unindent();
 
             ImGui.TextColored(Lavender, "Redress Pots");
-            Help(PotsHelp("redress", "Redress", "the last piece that came off goes back on", "put several pieces back on",
+            Help(PotsHelp("redress", "Redress", "the last stage that ran is redressed", "redress several stages",
                 "you're fully redressed (the same as Redress, so the session ends)", "Redress pots only fill while something is off."));
             ImGui.Indent();
-            changed |= DrawPot("redressSingle", "Single Item", set.RedressSingle, inUse, "Gil needed to put one piece back on.");
+            changed |= DrawPot("redressSingle", "Single Item", set.RedressSingle, inUse, "Gil needed to redress one stage.");
             changed |= DrawPot("redressFull", "Full Outfit", set.RedressFull, inUse, "Gil needed to put everything back on.");
             ImGui.Unindent();
 
@@ -4165,13 +3629,13 @@ public sealed partial class ConfigWindow : Window, IDisposable
             Help($"0 to {GilThreshold.MaxAmount:N0} gil (the most one trade can carry). - and + step by {GilThreshold.AmountStep:N0}; hold Ctrl for {GilThreshold.AmountStep * 10:N0}.");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Then");
-            Help("Strip or Redress: takes pieces off or puts the last ones that came off back on, right away.\n"
+            Help("Strip or Redress: runs stages or redresses the last ones that ran, right away.\n"
               + "Add to Strip Pots or Add to Redress Pots: puts the trade's gil into those pots instead (see above).\n\n"
-              + "Every enabled entry that matches a trade applies. Strips and redresses cancel out: Strip 2 and Redress 1 strips one piece.\n"
-              + "Everything wins over a number of pieces, and Strip Everything with Redress Everything cancel out.");
+              + "Every enabled entry that matches a trade applies. Strips and redresses cancel out: Strip 2 and Redress 1 runs one stage.\n"
+              + "Everything wins over a number of stages, and Strip Everything with Redress Everything cancel out.");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Pieces");
-            Help($"Exactly: this many pieces, 0 to {GilThreshold.MaxPieces}. Everything: every piece. Not used by the pot actions.");
+            Help($"Exactly: this many stages, 0 to {GilThreshold.MaxPieces}. Everything: every stage. Not used by the pot actions.");
             ImGui.TableNextColumn();
             ImGui.TextDisabled("Consent");
             Help("The consent policy that decides whose trades count for this entry (Consent tab).\n"
@@ -4357,7 +3821,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawContent()
     {
         InfoCard("contentTypes", "Damage only counts in the content types ticked here (and only while you are in combat). "
-          + "The multiplier scales the damage threshold there: x2 needs twice the damage per piece, x0.5 half. "
+          + "The multiplier scales the damage threshold there: x2 needs twice the damage per stage, x0.5 half. "
           + "Templates can ignore it (Strip Templates tab > Template Settings).");
         var changed = false;
         var sliderX = 230 * ImGuiHelpers.GlobalScale;
@@ -4518,9 +3982,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void DrawAdvanced()
     {
         var changed = false;
-        changed |= EnumCombo("Sequencing", _config.Sequencing, v => _config.Sequencing = v, SequencingName);
-        changed |= EnumCombo("Strip target", _config.StripTarget, v => _config.StripTarget = v, StripTargetName);
-        ImGui.TextDisabled("Strip templates use these settings unless they have their own (Strip Templates tab > Template Settings).");
+        changed |= EnumCombo("Take Off To", _config.StripTarget, v => _config.StripTarget = v, StripTargetName);
+        Help("What a Take Off change empties a slot to. Strip templates use this unless they have their own (Strip Templates tab > "
+          + "Template Settings), and each Take Off change can pick its own.");
 
         var keep = _config.KeepStripped;
         if (ImGui.Checkbox("Keep me stripped if something re-dresses me", ref keep))
@@ -4666,9 +4130,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
         return changed;
     }
-
-    private static string SequencingName(SequencingMode v)
-        => v == SequencingMode.Interleaved ? "Interleaved (round-robin over slots)" : "Consecutive (finish a slot before the next)";
 
     private static string StripTargetName(StripTarget v)
         => v == StripTarget.Nothing ? "Nothing (shows your body / nude mod)" : "Smallclothes (NPC)";
@@ -4958,7 +4419,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     /// While it is open, the stage's item is on you with the dye under the mouse (Core/StandardDyePreview.cs); closing it puts the
     /// slot back.
     /// </summary>
-    private bool StainCombo(string label, ref byte stain, float width, ManagedSlot slot, ReplaceStage stage, int channel)
+    private bool StainCombo(string label, ref byte stain, float width, ManagedSlot slot, StripChange stage, int channel)
     {
         var dyePreview  = _plugin.StandardDyePreview;
         var hasAdvanced = AdvancedDyes.Count(stage.AdvancedDyes) > 0;
@@ -5011,7 +4472,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         }
 
         if (hasAdvanced)
-            ImGui.TextColored(Yellow, "Picking a dye replaces this stage's advanced dyes.");
+            ImGui.TextColored(Yellow, "Picking a dye replaces this change's advanced dyes.");
 
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##dyeSearch", "Search dyes...", ref _stainFilter, 64);

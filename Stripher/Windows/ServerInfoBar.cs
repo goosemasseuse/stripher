@@ -161,7 +161,7 @@ public sealed class ServerInfoBar : IDisposable
                     return null;
 
                 var (shown, _) = ConfigWindow.DamagePerPiece(_plugin);
-                return (cfg.DtrIconPiece, shown, $"Damage per piece: {shown}.");
+                return (cfg.DtrIconPiece, shown, $"Damage per stage: {shown}.");
             }
             case StatKeys.Stage:
             {
@@ -171,7 +171,7 @@ public sealed class ServerInfoBar : IDisposable
             case StatKeys.Damage:
                 // Only while combat damage drives the session, like the readout in the settings window.
                 return c.DamageDriving
-                    ? (cfg.DtrIconDamage, ConfigWindow.DamageText(c), $"Damage towards the next piece: {ConfigWindow.DamageText(c)} HP.")
+                    ? (cfg.DtrIconDamage, ConfigWindow.DamageText(c), $"Damage towards the next stage: {ConfigWindow.DamageText(c)} HP.")
                     : null;
             default:
                 return null;

@@ -3,6 +3,34 @@
 Each version has its own section. When you push a tag like `v0.1.13`, the release workflow copies only that version's section
 into the GitHub release notes. Add the next version's section at the top, with a heading in the form `## 0.1.14`.
 
+## 0.6.0
+
+### New
+- **A new Strip Order** (Strip Templates tab). A template's strip order is now a list of **stages** that runs from the top: each trigger (damage, an emote or gil entry, a dice roll, a Performance Mode tick) runs the next stage, and Redress goes back up. Nothing is worked out at runtime any more, so the list is exactly the order things happen in.
+  - **Changes:** a stage holds a **Main Change** and any number of **Linked Changes**, which happen at the same time. Each change picks a **Slot** (the ten gear slots, Facewear, **Body (Mod)** or **Weapon**) and a **Change Type**: **Take Off**, **Swap or Add Item**, **Set Mod Option(s)**, **Toggle Mod On/Off**, **Set or Change Dyes**, **Toggle Visor** (Head), **Hide Weapon** or **Show Weapon** (Weapon). The same slot can be used in any number of stages.
+  - **Set or Change Dyes:** a new change type that keeps the item in the slot when the stage runs and changes its dyes and advanced dyes. On **Body (Mod)** it can dye several gear slots at once (for example Body, Hands and Feet for piercings, nails and toenails), each with its own dyes. Swap or Add Item keeps its dyes and advanced dyes. The dye and advanced dye previews show the item the Strip Order has in the slot by then.
+  - **Take Off To** per change: a Take Off can use the template's Take Off To or pick Nothing or Smallclothes (NPC) for itself.
+  - **Stage Preview:** the eye button on each stage shows you after that stage, with every stage above it, in one click; click it again to end the preview.
+  - **Dyes during a Strip Preview:** the dye dropdowns and advanced dyes work while a Strip Preview runs, on the outfit it shows, so you can dye an item that's only visible once something else is off. The stage runs again after an edit so you see it.
+  - **Advanced dyes after several stages at once:** a Stage Preview or a full strip runs many stages in one go; advanced dyes set there are put on again a moment later, once your character has caught up, so they don't go missing (for example a Body (Mod) dye after the Body item came off). Strip Preview's buttons are now Previous Stage and Next Stage, and it says which stage it's at.
+  - **The editor:** stages are cards with a drag handle, up and down arrows, Pin, add a stage below, duplicate and remove (hold Ctrl). Closed, a stage shows one line per change with its item icon; open, each change has its slot (with the slot's icon), change type and settings, with arrows to reorder changes (moving one to the top makes it the Main Change). **Add Stage**, **Fill with Basic Strip**, **Open All** / **Close All**, **Randomize Order** and the template's **Default Body Mod** sit above the list, with the **Untouched** slots under them.
+  - **Warnings:** the editor follows each slot down the list and shows yellow warnings: taking off a slot that's already off, mod or visor changes on a slot that's gone, dyes with nothing to dye, a change with nothing picked, and a slot changed twice in one stage.
+  - **Fill with Basic Strip:** one Take Off stage per gear slot in the default order (Head, Body, Hands, Legs, Feet, Ears, Neck, Wrists, Right Ring, Left Ring, Facewear), then Hide Weapon. New templates start empty; a new install's Default template starts with the basic strip.
+- **Pins:** with Randomize Order on, a pinned stage keeps its place.
+
+### Changed
+- **Your templates are converted** when 0.6.0 first loads them: the old sequencing (Interleaved or Consecutive) runs once with every slot worn, each step becomes a stage, steps linked to it become its Linked Changes, locked slots are left out, and "Hide weapon as the very last step" becomes a last Hide Weapon stage. A card on the Strip Templates tab says so once. Old Stripher codes ("STRIPHER1:") are converted the same way when imported.
+- **Locks, links and sequencing are gone.** A gear slot no stage touches is never taken off or changed; Linked Changes replace links; the list order replaces Interleaved and Consecutive (removed from the Settings tab and Template Settings).
+- **Stages, not pieces:** emote, gil and Strip Roulette entries, Deathstrip, Performance Mode, gil pots, titles and the damage threshold count stages. The status and server info bar show "Stage 3/12", and "Damage per piece" is "Damage per stage".
+- **Passed Over:** a stage whose changes are all Take Off (or Hide Weapon) of slots that are already empty (or a weapon already hidden) is passed over without using a trigger, and chat says so. Its card shows "Passed over" with the reason, and Strip Preview moves onto it. Any other change always runs, so a Swap or Add Item into an empty slot puts it on.
+- **Randomize Order** shuffles stages instead of slots. Stages that change the same slot keep their order, and Linked Changes stay with their stage. Stage Previews never shuffle.
+- **Redress** undoes a stage exactly: every slot it changed goes back to how it was right before it, and each Penumbra mod it changed gets its earlier settings.
+- **Hide Weapon** is a change you can put in any stage, instead of the "Hide weapon as the very last step" tick, and **Show Weapon** shows it again.
+- **Body (Mod)** is a slot like any other instead of numbered items, and **Default Body Mod** is one per template.
+- **Strip target** is now **Take Off To** (Settings > Advanced and Template Settings).
+- **Stripher codes** start with "STRIPHER2:", so older versions refuse them instead of importing a template without its stages.
+- **Reactions:** "Any strip step" and "Any redress step" are now "Any strip stage" and "Any redress stage", and "This piece comes off" is "This slot is taken off".
+
 ## 0.5.0
 
 ### New

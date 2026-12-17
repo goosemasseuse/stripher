@@ -4,6 +4,7 @@ using System.Linq;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Plugin.Services;
+using Newtonsoft.Json.Linq;
 using Stripher.Ipc;
 
 namespace Stripher.Core;
@@ -156,6 +157,10 @@ public sealed partial class StripController : IDisposable
 
     public int StepsTaken
         => _session?.StepsTaken ?? 0;
+
+    /// <summary> Stages done (run or passed over) and stages in this session's Strip Order (0.6.0: "Stage 3/12"). </summary>
+    public (int Done, int Total) StagePosition
+        => _session is { } s ? (s.Next, s.Order.Count) : (0, 0);
 
     public int PendingSteps
         => _session?.PendingSteps ?? 0;
@@ -404,6 +409,7 @@ public sealed partial class StripController : IDisposable
 
         TickModes(player);
         TickPreview();
+        TickDyeReapply(player.ObjectIndex);
         if (_session == null)
             return;
 
@@ -839,7 +845,7 @@ public sealed partial class StripController : IDisposable
         else
             s.PendingUndos++;
         if (_config.ChatFeedback)
-            Print($"{name} x{row.Count}: a piece goes back on.");
+            Print($"{name} x{row.Count}: a stage is redressed.");
     }
 
     private void QueueEmoteStep(IPlayerCharacter player, string what)
@@ -862,7 +868,7 @@ public sealed partial class StripController : IDisposable
         else
             s.PendingSteps++;
         if (_config.ChatFeedback)
-            Print($"{what}: a piece comes off.");
+            Print($"{what}: the next stage runs.");
     }
 
     /// <summary> The titles in use: the active template's own, or the Titles tab's. </summary>
@@ -1030,7 +1036,7 @@ public sealed partial class StripController : IDisposable
         => amount.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
 
     private static string Pieces(int n)
-        => n == 1 ? "a piece" : $"{n} pieces";
+        => n == 1 ? "a stage" : $"{n} stages";
 
     /// <summary> Pieces that are off or about to come off, minus those about to go back on. </summary>
     private int PiecesOff
@@ -1251,15 +1257,15 @@ public sealed partial class StripController : IDisposable
         if (MarkCompleteIfDone(s))
         {
             if (_config.ChatFeedback)
-                Print($"{what}: nothing left to take off.{tail}");
+                Print($"{what}: no stages left to run.{tail}");
             return;
         }
 
         if (count == int.MaxValue)
             s.Burst = true;
 
-        // Steps past the last piece do nothing, so "everything" is every action still queued (a step can take more than one).
-        var left = s.Slots.Sum(r => r.Queue.Count) + (s.WeaponDone ? 0 : 1);
+        // Stages past the last one do nothing, so "everything" is every stage still to come.
+        var left = StagesLeft(s);
         var n    = Math.Min(count, left + s.PendingUndos);
         for (var i = 0; i < n; ++i)
         {
@@ -1270,7 +1276,7 @@ public sealed partial class StripController : IDisposable
         }
 
         if (_config.ChatFeedback)
-            Print(count == int.MaxValue ? $"{what}: everything comes off.{tail}" : $"{what}: {Pieces(n)} come{(n == 1 ? "s" : "")} off.{tail}");
+            Print(count == int.MaxValue ? $"{what}: everything comes off.{tail}" : $"{what}: {Pieces(n)} {(n == 1 ? "runs" : "run")}.{tail}");
     }
 
     /// <summary> Takes every piece that's left off, one step after another, starting a session if needed. </summary>
@@ -1305,7 +1311,7 @@ public sealed partial class StripController : IDisposable
         }
 
         if (_config.ChatFeedback)
-            Print($"{what}: {Pieces(n)} go{(n == 1 ? "es" : "")} back on.{tail}");
+            Print($"{what}: {Pieces(n)} {(n == 1 ? "is" : "are")} redressed.{tail}");
     }
 
     // ---------------------------------------------------------------- session lifecycle
@@ -1334,7 +1340,8 @@ public sealed partial class StripController : IDisposable
 
     /// <param name="template"> The strip template to use. A new session takes the active one; a re-baseline keeps the session's own,
     /// so a template switch mid-fight only takes effect from the next fight. </param>
-    private void StartSessionWithBaseline(AppearanceSnapshot baseline, uint maxHp, StripTemplate? template = null)
+    /// <param name="shuffle"> Randomize Order applies (not for Stage Previews). </param>
+    private void StartSessionWithBaseline(AppearanceSnapshot baseline, uint maxHp, StripTemplate? template = null, bool shuffle = true)
     {
         template ??= _config.ActiveTemplate;
         var settings = _config.ThresholdFor(template);
@@ -1355,145 +1362,281 @@ public sealed partial class StripController : IDisposable
             StartJob      = CurrentJob,
             StartRole     = CurrentRole,
             Template      = template,
-            Slots         = BuildSlotQueues(baseline, template),
-            WeaponDone    = !template.HideWeaponAtEnd || !baseline.WeaponVisible,
+            Order         = BuildOrder(template, shuffle: shuffle),
         };
         _session.Threshold = NextThreshold(_session.BaseThreshold, template) * _session.Multiplier;
+        if (!_previewing)
+            PassOver(_session);
         _log.Information($"Session started in {_content.Current} as {CurrentRole?.ToString() ?? "no role"} with template '{template.Name}'; "
           + $"threshold {_session.Threshold:F0} HP (x{_session.Multiplier:F2}).");
     }
 
-    private List<SlotRuntime> BuildSlotQueues(AppearanceSnapshot baseline, StripTemplate template)
+    /// <summary>
+    /// The stages this session runs: the template's Strip Order, shuffled when Randomize Order is on. Stage Previews never shuffle,
+    /// so each stage's eye button shows that stage.
+    /// </summary>
+    private List<StripStage> BuildOrder(StripTemplate template, bool shuffle)
     {
-        var configs = template.Slots.Where(s => !s.Locked).ToList();
-        if (template.RandomizeOrder)
-            configs = configs.OrderBy(_ => _random.Next()).ToList();
-
-        var ret = new List<SlotRuntime>();
-        foreach (var cfg in configs)
-        {
-            var rt = new SlotRuntime(cfg);
-            if (cfg.Mode == StripMode.Strip && !cfg.IsBodyMod)
-            {
-                // A slot that is already empty would make a step with no visible change, so it is skipped.
-                if (baseline.Get(cfg.Slot.JsonKey()) is not { } v || v.ItemId != NothingId(cfg.Slot))
-                    rt.Queue.Enqueue(SlotAction.Strip);
-            }
-            else
-            {
-                for (var i = 0; i < cfg.Stages.Count; ++i)
-                    rt.Queue.Enqueue(SlotAction.Stage(i));
-                if (cfg.FinalStrip && !cfg.IsBodyMod)
-                    rt.Queue.Enqueue(SlotAction.Strip);
-            }
-
-            if (rt.Queue.Count > 0)
-                ret.Add(rt);
-        }
-
-        return ret;
-    }
-
-    // ---------------------------------------------------------------- sequencing
-
-    /// <summary> The link a queued action waits for, if that link can be used right now (see StripTemplate.LinkActive). </summary>
-    private static StageLink? ActiveLink(Session s, SlotRuntime r, SlotAction a)
-    {
-        var link = StripTemplate.LinkOf(r.Config, a.Step);
-        return s.Template.LinkActive(link) ? link : null;
+        var order = template.StripOrder.Where(st => st.Changes.Count > 0).ToList();
+        return shuffle && template.RandomizeOrder ? Shuffle(order) : order;
     }
 
     /// <summary>
-    /// A slot whose next action waits for another slot's step is skipped until that step happens. If the partner's step is not in
-    /// this session at all (for example its slot was already empty when the fight started), there is nothing to wait for.
+    /// Randomize Order (0.6.0): a random order in which pinned stages keep their place, and any two stages that touch the same slot
+    /// keep their order (so a stage that swaps your skirt never comes after the one that takes it off). Built position by position
+    /// from the stages whose earlier same-slot stages have all been placed; if a pinned stage can't be reached in time, it tries
+    /// again, and after 100 tries it keeps the order as it is (always valid).
     /// </summary>
-    private static bool Waiting(Session s, SlotRuntime r)
-        => r.Queue.Count > 0
-         && ActiveLink(s, r, r.Queue.Peek()) is { } link
-         && s.Slots.Any(p => p != r && p.Config.Is(link) && p.Queue.Any(a => a.Step == link.Step));
-
-    private (SlotRuntime? Slot, SlotAction Action, bool Weapon) NextAction(Session s)
+    private List<StripStage> Shuffle(List<StripStage> order)
     {
-        s.RoundRobinBefore = s.RoundRobin;
-        if (_config.SequencingFor(s.Template) == SequencingMode.Consecutive)
+        var n      = order.Count;
+        var before = new List<int>[n];
+        for (var j = 0; j < n; ++j)
         {
-            // Drain each slot in order (all its stages, then its final strip) before moving to the next slot.
-            var current = s.Slots.FirstOrDefault(r => r.Queue.Count > 0 && !Waiting(s, r));
-            if (current != null)
-                return (current, current.Queue.Dequeue(), false);
+            var slots = order[j].Slots().ToHashSet();
+            before[j] = Enumerable.Range(0, j).Where(i => order[i].Slots().Any(slots.Contains)).ToList();
         }
-        else
+
+        for (var attempt = 0; attempt < 100; ++attempt)
         {
-            // Interleaved: round-robin over the slots that still have something queued; finished slots drop out.
-            for (var i = 0; i < s.Slots.Count; ++i)
+            var placed = new bool[n];
+            var result = new List<StripStage>(n);
+            var ok     = true;
+            for (var pos = 0; pos < n && ok; ++pos)
             {
-                var idx = (s.RoundRobin + i) % s.Slots.Count;
-                var r   = s.Slots[idx];
-                if (r.Queue.Count == 0 || Waiting(s, r))
-                    continue;
+                int pick;
+                if (order[pos].Pinned)
+                {
+                    pick = pos;
+                    ok   = !placed[pos] && before[pos].All(i => placed[i]);
+                }
+                else
+                {
+                    var free = Enumerable.Range(0, n).Where(i => !placed[i] && !order[i].Pinned && before[i].All(k => placed[k])).ToList();
+                    if (free.Count == 0)
+                    {
+                        ok = false;
+                        break;
+                    }
 
-                s.RoundRobin = idx + 1;
-                return (r, r.Queue.Dequeue(), false);
+                    pick = free[_random.Next(free.Count)];
+                }
+
+                if (!ok)
+                    break;
+
+                placed[pick] = true;
+                result.Add(order[pick]);
             }
+
+            if (ok && result.Count == n)
+                return result;
         }
 
-        // Only waiting slots are left (their partner can't come any more, for example because of a loop of links): rather than get
-        // stuck, the first one goes on its own.
-        if (s.Slots.FirstOrDefault(r => r.Queue.Count > 0) is { } stuck)
-        {
-            _log.Warning($"{s.Template.SlotName(stuck.Config)} was waiting for a linked step that can't happen; it goes on its own.");
-            return (stuck, stuck.Queue.Dequeue(), false);
-        }
-
-        // Every slot is done: the terminal weapon hide fires once.
-        if (!s.WeaponDone)
-        {
-            s.WeaponDone = true;
-            return (null, SlotAction.Strip, true);
-        }
-
-        return (null, SlotAction.None, false);
+        _log.Information("Randomize Order: no shuffle fits the pinned stages; using the Strip Order as it is.");
+        return order;
     }
 
     /// <summary>
-    /// Runs one slot action, then everything linked to it in the same step. A linked slot first catches up: any of its earlier
-    /// actions that have not happened yet run before the linked one, in order.
+    /// Whether a stage has nothing to do and is Passed Over (0.6.0): every change in it is a Take Off (or Hide Weapon) of a slot that's
+    /// already empty (or a weapon that's already hidden). A stage with any other change always runs, even on an empty slot.
     /// </summary>
-    private static void RunWithLinked(Session s, SlotRuntime slot, SlotAction action, Action<SlotRuntime, SlotAction> run, int depth = 0)
+    private bool NothingToDo(Session s, StripStage stage)
+        => stage.Changes.All(c => c.Type switch
+        {
+            ChangeType.TakeOff    => c.Slot.IsGear() && AlreadyEmpty(s, c.Slot, TakeOffTarget(s, c)),
+            ChangeType.HideWeapon => !s.Expected.WeaponVisible,
+            ChangeType.ShowWeapon => s.Expected.WeaponVisible,
+            _                     => false,
+        });
+
+    private bool AlreadyEmpty(Session s, ManagedSlot slot, StripTarget target)
     {
-        run(slot, action);
-        if (depth > 20)
+        if (s.Expected.Get(slot.JsonKey()) is not { } v)
+            return false;
+
+        return v.ItemId == NothingId(slot) || slot.IsBonus() && v.ItemId == 0
+            || target == StripTarget.SmallclothesNpc && Configuration.HasSmallclothes(slot) && v.ItemId == SmallclothesId(slot);
+    }
+
+    private StripTarget TakeOffTarget(Session s, StripChange c)
+        => c.TakeOffTo ?? _config.StripTargetFor(s.Template);
+
+    /// <summary> Moves past every stage at the top of what's left that has nothing to do, saying so in chat. </summary>
+    private void PassOver(Session s)
+    {
+        while (s.Next < s.Order.Count && NothingToDo(s, s.Order[s.Next]))
+        {
+            var stage  = s.Order[s.Next];
+            var reason = PassOverReason(stage);
+            s.PassedOver[stage] = reason;
+            if (_config.ChatFeedback || _previewing)
+                Print($"Stage {StageNumber(s, stage)} passed over: {reason}.");
+            s.Next++;
+        }
+    }
+
+    /// <summary> Why a stage with nothing to do is Passed Over: "Weapon already hidden", "Head, Hands already empty". </summary>
+    private static string PassOverReason(StripStage stage)
+    {
+        var parts = new List<string>();
+        var empty = stage.Changes.Where(c => c.Type is not (ChangeType.HideWeapon or ChangeType.ShowWeapon)).Select(c => c.Slot.DisplayName()).Distinct().ToList();
+        if (empty.Count > 0)
+            parts.Add($"{string.Join(", ", empty)} already empty");
+        if (stage.Changes.Any(c => c.Type == ChangeType.HideWeapon))
+            parts.Add("Weapon already hidden");
+        if (stage.Changes.Any(c => c.Type == ChangeType.ShowWeapon))
+            parts.Add("Weapon already showing");
+        return parts.Count > 0 ? string.Join("; ", parts) : "Nothing to do";
+    }
+
+    /// <summary>
+    /// Why a stage of this template was Passed Over in the running session or preview (0.6.0), or null when it wasn't (or none runs).
+    /// </summary>
+    public string? PassedOverReason(StripTemplate template, StripStage stage)
+        => _session is { } s && ReferenceEquals(s.Template, template) && s.PassedOver.TryGetValue(stage, out var why) ? why : null;
+
+    /// <summary> A stage's number in the template's Strip Order (as the editor shows it), whatever order this session runs. </summary>
+    private static int StageNumber(Session s, StripStage stage)
+    {
+        var i = s.Template.StripOrder.IndexOf(stage);
+        return i >= 0 ? i + 1 : s.Order.IndexOf(stage) + 1;
+    }
+
+    /// <summary> Stages still to come, at most (some may be Passed Over). </summary>
+    private static int StagesLeft(Session s)
+        => s.Order.Count - s.Next;
+
+    private void ApplyChange(int objectIndex, Session s, StripChange c, int stageNumber)
+    {
+        var what = $"{c.Slot.DisplayName()} (stage {stageNumber})";
+        switch (c.Type)
+        {
+            case ChangeType.TakeOff when c.Slot.IsGear():
+                StripSlot(objectIndex, c.Slot, TakeOffTarget(s, c));
+                NotePieceOff(c.Slot);
+                break;
+            case ChangeType.HideWeapon:
+                HideWeapon(objectIndex);
+                break;
+            case ChangeType.ShowWeapon:
+                Report(_glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, true, GlamourerKey, WriteFlags), "show weapon");
+                break;
+            case ChangeType.SwapItem when c.Slot.IsGear() && !c.Slot.IsBonus():
+                SwapItem(objectIndex, s, c.Slot, c.ItemId, c, what);
+                break;
+            case ChangeType.SetDyes when c.Slot == ManagedSlot.BodyMod:
+                foreach (var entry in c.DyeEntries)
+                    DyeWornItem(objectIndex, s, entry, $"{what}: {entry.Slot.DisplayName()}");
+                break;
+            case ChangeType.SetDyes:
+                DyeWornItem(objectIndex, s, c, what);
+                break;
+            case ChangeType.ToggleVisor:
+            {
+                var ec = _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaVisorState, c.VisorOn, GlamourerKey, WriteFlags);
+                Report(ec, $"{what}: visor {(c.VisorOn ? "on" : "off")}");
+                break;
+            }
+            case ChangeType.ToggleMods:
+            {
+                var changed = false;
+                foreach (var mod in c.DisableMods.Where(m => m.Length > 0))
+                    changed |= SetModTemporary(objectIndex, s, mod, enabled: false, null, null);
+                foreach (var mod in c.EnableMods.Where(m => m.Length > 0))
+                    changed |= SetModTemporary(objectIndex, s, mod, enabled: true, null, null);
+                if (changed)
+                    RequestRedraw(objectIndex);
+                break;
+            }
+            case ChangeType.SetModOption:
+            {
+                if (c.OptionMod.Length > 0 && c.OptionGroup.Length > 0
+                 && SetModTemporary(objectIndex, s, c.OptionMod, enabled: true, c.OptionGroup, c.OptionValues))
+                    RequestRedraw(objectIndex);
+                break;
+            }
+        }
+    }
+
+    /// <summary> Puts an item in a gear slot with the change's dyes, then its advanced dyes. </summary>
+    private void SwapItem(int objectIndex, Session s, ManagedSlot slot, ulong itemId, StripChange c, string what)
+    {
+        var ec = _glamourer.SetItem(objectIndex, (byte)slot, itemId, c.Stain1, c.Stain2, GlamourerKey, WriteFlags);
+        Report(ec, what);
+        if (ec != GlamourerEc.Success)
             return;
 
-        foreach (var other in s.Slots)
-        {
-            if (other == slot || !other.Queue.Any(a => ActiveLink(s, other, a) is { } l && l.Is(slot.Config, action.Step)))
-                continue;
-
-            while (other.Queue.Count > 0)
-            {
-                var next   = other.Queue.Dequeue();
-                var linked = ActiveLink(s, other, next) is { } l && l.Is(slot.Config, action.Step);
-                RunWithLinked(s, other, next, run, depth + 1);
-                if (linked)
-                    break;
-            }
-        }
+        // After the item: Glamourer drops a slot's advanced dyes when its item or dye changes, so they go on the new item. A change
+        // without advanced dyes clears the slot's: Glamourer keeps them when the item and dyes stay the same (an outfit already
+        // wearing the item), and the change should look the way it was set up.
+        var r = AdvancedDyes.Set(_glamourer, objectIndex, GlamourerKey, k => AdvancedDyes.IsForSlot(k, slot), c.AdvancedDyes);
+        if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
+            Print($"Glamourer refused the advanced dyes of {what}: {r}.");
+        if (r == GlamourerEc.Success)
+            s.AnyAdvancedDyes = true;
     }
 
-    private void RunAction(int objectIndex, Session s, SlotRuntime slot, SlotAction action)
+    /// <summary> Dyes whatever item is in the change's gear slot right now, keeping it (nothing happens when the slot is empty). </summary>
+    private void DyeWornItem(int objectIndex, Session s, StripChange c, string what)
     {
-        if (action.IsStrip)
+        var slot = c.Slot;
+        if (!slot.IsGear() || slot.IsBonus())
+            return;
+
+        var (ec, state) = _glamourer.GetState(objectIndex, GlamourerKey);
+        if (ec != GlamourerEc.Success || AppearanceSnapshot.FromGlamourerState(state)?.Get(slot.JsonKey()) is not { } now
+         || now.ItemId == NothingId(slot))
         {
-            // Body (Mod) slots have nothing to take off (the editor and Normalize never give them a strip step).
-            if (!slot.Config.IsBodyMod)
-            {
-                StripSlot(objectIndex, slot.Config.Slot, _config.StripTargetFor(s.Template));
-                NotePieceOff(slot.Config.Slot);
-            }
+            if (_config.ChatFeedback)
+                Print($"{what}: nothing in {slot.DisplayName()} to dye.");
+            return;
         }
-        else
-            ApplyStage(objectIndex, slot.Config, action.StageIndex, s);
+
+        SwapItem(objectIndex, s, slot, now.ItemId, c, $"{what}: dyes");
+    }
+
+    /// <summary> Advanced dyes to put on again shortly after several stages ran at once (see <see cref="ScheduleDyeReapply"/>). </summary>
+    private (DateTime At, int Steps, JObject Materials, List<ManagedSlot> Slots)? _dyeReapply;
+
+    /// <summary>
+    /// After several stages run in one go (a Stage Preview, a burst): Glamourer drops a slot's advanced dyes once the model really
+    /// changes item, which can be a moment after a later stage in the same go set them (an item taken off, then dyed through Body
+    /// (Mod)). So the advanced dyes the stages ended with go on again shortly after, once the model has caught up (0.6.0).
+    /// </summary>
+    private void ScheduleDyeReapply(Session s)
+    {
+        if (s.Expected.Materials is not { Count: > 0 } materials)
+            return;
+
+        var keys  = AdvancedDyes.Keys(materials).ToList();
+        var slots = ManagedSlotExtensions.GearSlots.Where(sl => keys.Any(k => AdvancedDyes.IsForSlot(k, sl))).ToList();
+        if (slots.Count > 0)
+            _dyeReapply = (DateTime.UtcNow.AddMilliseconds(700), s.StepsTaken, (JObject)materials.DeepClone(), slots);
+    }
+
+    private void TickDyeReapply(int objectIndex)
+    {
+        if (_dyeReapply is not { } r || DateTime.UtcNow < r.At)
+            return;
+
+        _dyeReapply = null;
+        if (_session is not { } s || s.StepsTaken != r.Steps || Paused?.Invoke() == true)
+            return;
+
+        _selfWriting = true;
+        try
+        {
+            foreach (var slot in r.Slots)
+                AdvancedDyes.Set(_glamourer, objectIndex, GlamourerKey, k => AdvancedDyes.IsForSlot(k, slot),
+                    AdvancedDyes.Filter(r.Materials, k => AdvancedDyes.IsForSlot(k, slot)));
+            RefreshExpected(objectIndex, s);
+        }
+        finally
+        {
+            _selfWriting = false;
+            LastWriteAt  = DateTime.UtcNow;
+        }
     }
 
     /// <summary> Takes every pending step now, deferring Penumbra redraws to a single one at the end. </summary>
@@ -1513,6 +1656,7 @@ public sealed partial class StripController : IDisposable
 
             s.PendingSteps = 0;
             s.LastStepAt   = DateTime.UtcNow;
+            ScheduleDyeReapply(s);
         }
         finally
         {
@@ -1546,8 +1690,8 @@ public sealed partial class StripController : IDisposable
     private void DoStep(int objectIndex)
     {
         var s = _session!;
-        var (slot, action, weapon) = NextAction(s);
-        if (!weapon && slot == null)
+        PassOver(s);
+        if (s.Next >= s.Order.Count)
         {
             if (!s.Complete)
             {
@@ -1560,19 +1704,16 @@ public sealed partial class StripController : IDisposable
             return;
         }
 
-        var record = new StepRecord(s.Expected.Clone(), new Dictionary<string, ModSettingsSnapshot>(s.ModCache), s.RoundRobinBefore, weapon);
+        var stage  = s.Order[s.Next];
+        var number = StageNumber(s, stage);
+        var record = new StepRecord(s.Expected.Clone(), new Dictionary<string, ModSettingsSnapshot>(s.ModCache), s.Next, stage);
         _selfWriting = true;
         try
         {
-            if (weapon)
-                HideWeapon(objectIndex);
-            else
-                RunWithLinked(s, slot!, action, (r, a) =>
-                {
-                    record.Actions.Add((r, a));
-                    RunAction(objectIndex, s, r, a);
-                });
+            foreach (var change in stage.Changes)
+                ApplyChange(objectIndex, s, change, number);
 
+            s.Next++;
             s.History.Push(record);
             s.StepsTaken++;
             RefreshExpected(objectIndex, s);
@@ -1585,13 +1726,18 @@ public sealed partial class StripController : IDisposable
 
         Raise(StripEvent.StepTaken);
 
-        // Say "Fully stripped" right after the last piece, not at the next threshold.
+        // Say "Fully stripped" right after the last stage, not at the next trigger; stages left with nothing to do are passed over now.
+        // A preview passes them over at the next press instead, so the stage just run is the one it shows (0.6.0).
+        if (_previewing)
+            return;
+
+        PassOver(s);
         MarkCompleteIfDone(s);
     }
 
     /// <summary>
-    /// Undo the last strip step (healing or a redress emote): every slot it changed goes back to how it looked right before it, its
-    /// actions go back to the front of their slots' queues so they come off again next, and its Penumbra changes are put back.
+    /// Undo the last stage (healing, a redress emote, Redress one stage): every slot it changed goes back to how it looked right before
+    /// it, its Penumbra changes are put back, and it is the next stage again.
     /// </summary>
     private void UndoStep(int objectIndex)
     {
@@ -1602,23 +1748,16 @@ public sealed partial class StripController : IDisposable
         _selfWriting = true;
         try
         {
-            for (var i = rec.Actions.Count - 1; i >= 0; --i)
-                rec.Actions[i].Slot.Queue.PushFront(rec.Actions[i].Action);
-            s.RoundRobin = rec.RoundRobinBefore;
+            s.Next = rec.Index;
+            for (var i = rec.Index; i < s.Order.Count; ++i)
+                s.PassedOver.Remove(s.Order[i]);
 
             var (_, curState) = _glamourer.GetState(objectIndex, GlamourerKey);
             var current = AppearanceSnapshot.FromGlamourerState(curState);
             var names   = new List<string>();
-            foreach (var cfg in rec.Actions.Select(a => a.Slot.Config).Distinct())
+            var gear    = rec.Stage.Changes.SelectMany(c => c.GearSlots()).Distinct();
+            foreach (var slot in gear)
             {
-                // Body (Mod) slots only changed Penumbra settings, which are put back below.
-                var slot = cfg.Slot;
-                if (cfg.IsBodyMod)
-                {
-                    names.Add(s.Template.SlotName(cfg));
-                    continue;
-                }
-
                 names.Add(slot.DisplayName());
                 var key = slot.JsonKey();
                 if (rec.Before.Get(key) is { } want && current?.Get(key) != want)
@@ -1640,14 +1779,16 @@ public sealed partial class StripController : IDisposable
                 }
             }
 
-            if (rec.Weapon)
+            if (rec.Stage.Changes.Any(c => c.Slot == ManagedSlot.BodyMod))
+                names.Add(ManagedSlot.BodyMod.DisplayName());
+            if (rec.Stage.Changes.Any(c => c.Type is ChangeType.HideWeapon or ChangeType.ShowWeapon))
             {
-                s.WeaponDone = false;
-                _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, true, GlamourerKey, WriteFlags);
+                if (current?.WeaponVisible != rec.Before.WeaponVisible)
+                    _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, rec.Before.WeaponVisible, GlamourerKey, WriteFlags);
                 names.Add("weapon");
             }
 
-            // Penumbra: each mod the step changed gets the settings it had before the step.
+            // Penumbra: each mod the stage changed gets the settings it had before the stage.
             var redraw = false;
             foreach (var (mod, now) in s.ModCache.ToList())
             {
@@ -1671,9 +1812,9 @@ public sealed partial class StripController : IDisposable
             s.StepsTaken--;
             s.Complete   = false;
             RefreshExpected(objectIndex, s);
-            NotePiecesOn(s, rec.Actions.Where(a => a.Action.IsStrip && !a.Slot.Config.IsBodyMod).Select(a => a.Slot.Config.Slot).Distinct());
+            NotePiecesOn(s, rec.Stage.Changes.Where(c => c.Type == ChangeType.TakeOff && c.Slot.IsGear()).Select(c => c.Slot).Distinct());
             if (_config.ChatFeedback)
-                Print($"Put back on: {string.Join(", ", names)}.");
+                Print($"Put back on: {string.Join(", ", names.Distinct())}.");
         }
         finally
         {
@@ -1735,7 +1876,7 @@ public sealed partial class StripController : IDisposable
     /// <summary> True once every slot's queue is empty and the weapon is done. Marks the session complete (once) and drops any queued steps. </summary>
     private bool MarkCompleteIfDone(Session s)
     {
-        if (s.Slots.Any(r => r.Queue.Count > 0) || !s.WeaponDone || s.PendingUndos > 0)
+        if (s.Next < s.Order.Count || s.PendingUndos > 0)
             return false;
 
         s.PendingSteps = 0;
@@ -1792,69 +1933,6 @@ public sealed partial class StripController : IDisposable
     {
         var ec = _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaWeaponState, false, GlamourerKey, WriteFlags);
         Report(ec, "hide weapon");
-    }
-
-    private void ApplyStage(int objectIndex, SlotConfig slot, int stageIndex, Session s)
-    {
-        if (stageIndex < 0 || stageIndex >= slot.Stages.Count)
-            return;
-
-        var stage = slot.Stages[stageIndex];
-        switch (stage.Type)
-        {
-            case StageType.ItemSwap or StageType.Visor when slot.IsBodyMod:
-                // Not gear: Body (Mod) slots only run Penumbra stages (Normalize turns anything else into a mod stage).
-                break;
-            case StageType.ItemSwap:
-            {
-                if (slot.Slot.IsBonus())
-                {
-                    Report(_glamourer.SetBonusItem(objectIndex, GlamourerIpc.BonusSlotGlasses, stage.ItemId, GlamourerKey, WriteFlags),
-                        $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
-                    break;
-                }
-
-                var ec = _glamourer.SetItem(objectIndex, (byte)slot.Slot, stage.ItemId, stage.Stain1, stage.Stain2, GlamourerKey, WriteFlags);
-                Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1}");
-                if (ec == GlamourerEc.Success)
-                {
-                    // After the item: Glamourer drops a slot's advanced dyes when its item or dye changes, so they go on the new item.
-                    // A stage without advanced dyes clears the slot's: Glamourer keeps them when the item and dyes stay the same (an
-                    // outfit already wearing the stage's item), and the stage should look the way it was set up.
-                    var r = AdvancedDyes.Set(_glamourer, objectIndex, GlamourerKey, k => AdvancedDyes.IsForSlot(k, slot.Slot), stage.AdvancedDyes);
-                    if (r is not (GlamourerEc.Success or GlamourerEc.NothingDone))
-                        Print($"Glamourer refused the advanced dyes of {slot.Slot.DisplayName()} stage {stageIndex + 1}: {r}.");
-                    if (r == GlamourerEc.Success)
-                        s.AnyAdvancedDyes = true;
-                }
-
-                break;
-            }
-            case StageType.Visor:
-            {
-                var ec = _glamourer.SetMetaState(objectIndex, GlamourerIpc.MetaVisorState, stage.VisorOn, GlamourerKey, WriteFlags);
-                Report(ec, $"{slot.Slot.DisplayName()} stage {stageIndex + 1} (visor {(stage.VisorOn ? "on" : "off")})");
-                break;
-            }
-            case StageType.ModToggle:
-            {
-                var changed = false;
-                foreach (var mod in stage.DisableMods.Where(m => m.Length > 0))
-                    changed |= SetModTemporary(objectIndex, s, mod, enabled: false, null, null);
-                foreach (var mod in stage.EnableMods.Where(m => m.Length > 0))
-                    changed |= SetModTemporary(objectIndex, s, mod, enabled: true, null, null);
-                if (changed)
-                    RequestRedraw(objectIndex);
-                break;
-            }
-            case StageType.ModOption:
-            {
-                if (stage.OptionMod.Length > 0 && stage.OptionGroup.Length > 0
-                 && SetModTemporary(objectIndex, s, stage.OptionMod, enabled: true, stage.OptionGroup, stage.OptionValues))
-                    RequestRedraw(objectIndex);
-                break;
-            }
-        }
     }
 
     private bool SetModTemporary(int objectIndex, Session s, string modDirectory, bool enabled, string? group, List<string>? values)
@@ -2109,7 +2187,8 @@ public sealed partial class StripController : IDisposable
 
     private void OnGlamourerStateChanged(nint address)
     {
-        if (_selfWriting || _session == null)
+        // A dye preview during a Strip Preview borrows the slot and puts it back itself: not a new outfit or a re-dress.
+        if (_selfWriting || _session == null || _previewing && Paused?.Invoke() == true)
             return;
 
         var player = _objects.LocalPlayer;
@@ -2328,9 +2407,14 @@ public sealed partial class StripController : IDisposable
         public bool Burst;
         public DateTime LastStepAt = DateTime.MinValue;
         public required StripTemplate Template;
-        public required List<SlotRuntime> Slots;
-        public int RoundRobin;
-        public bool WeaponDone;
+        /// <summary> The stages this session runs, in order (the Strip Order, shuffled with Randomize Order). </summary>
+        public required List<StripStage> Order;
+
+        /// <summary> The index in <see cref="Order"/> of the next stage to run. </summary>
+        public int Next;
+
+        /// <summary> Stages Passed Over so far (before <see cref="Next"/>), with why: "Weapon already hidden". </summary>
+        public readonly Dictionary<StripStage, string> PassedOver = new(ReferenceEqualityComparer.Instance);
         public readonly Queue<DateTime> ReStrips = new();
         public bool KeepStrippedGaveUp;
         public bool Complete;
@@ -2366,9 +2450,6 @@ public sealed partial class StripController : IDisposable
         /// <summary> The last damage was taken in an open world field, outside a sanctuary. </summary>
         public bool DamageInField;
 
-        /// <summary> RoundRobin before the last NextAction, so an undone step comes off again next. </summary>
-        public int RoundRobinBefore;
-
         /// <summary> Each Penumbra mod's settings before Stripher first touched it this session. </summary>
         public readonly Dictionary<string, ModSettingsSnapshot> ModOriginal = new();
         public bool AnyPenumbraChange;
@@ -2376,70 +2457,17 @@ public sealed partial class StripController : IDisposable
         public readonly Dictionary<string, ModSettingsSnapshot> ModCache = new();
     }
 
-    private sealed class SlotRuntime(SlotConfig config)
+    /// <summary> One stage as it ran, with what it takes to undo it. </summary>
+    private sealed class StepRecord(AppearanceSnapshot before, Dictionary<string, ModSettingsSnapshot> modsBefore, int index, StripStage stage)
     {
-        public readonly SlotConfig Config = config;
-        public readonly ActionQueue Queue = new();
-    }
-
-    /// <summary> A queue that an undone action can go back to the front of. </summary>
-    private sealed class ActionQueue : IEnumerable<SlotAction>
-    {
-        private readonly LinkedList<SlotAction> _items = new();
-
-        public int Count
-            => _items.Count;
-
-        public void Enqueue(SlotAction a)
-            => _items.AddLast(a);
-
-        public void PushFront(SlotAction a)
-            => _items.AddFirst(a);
-
-        public SlotAction Peek()
-            => _items.First!.Value;
-
-        public SlotAction Dequeue()
-        {
-            var v = _items.First!.Value;
-            _items.RemoveFirst();
-            return v;
-        }
-
-        public IEnumerator<SlotAction> GetEnumerator()
-            => _items.GetEnumerator();
-
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
-            => GetEnumerator();
-    }
-
-    /// <summary> One strip step as it happened, with what it takes to undo it. </summary>
-    private sealed class StepRecord(AppearanceSnapshot before, Dictionary<string, ModSettingsSnapshot> modsBefore, int roundRobinBefore, bool weapon)
-    {
-        /// <summary> Glamourer's state (Stripher's view of it) right before the step. </summary>
+        /// <summary> Glamourer's state (Stripher's view of it) right before the stage. </summary>
         public readonly AppearanceSnapshot Before = before;
 
         public readonly Dictionary<string, ModSettingsSnapshot> ModsBefore = modsBefore;
-        public readonly int RoundRobinBefore = roundRobinBefore;
-        public readonly bool Weapon = weapon;
 
-        /// <summary> The slot actions in the order they ran (a linked step can run several). </summary>
-        public readonly List<(SlotRuntime Slot, SlotAction Action)> Actions = [];
-    }
+        /// <summary> Where the stage is in the session's order, so undoing it makes it the next stage again. </summary>
+        public readonly int Index = index;
 
-    private readonly record struct SlotAction(int Kind, int StageIndex)
-    {
-        public static readonly SlotAction None  = new(0, -1);
-        public static readonly SlotAction Strip = new(1, -1);
-
-        public static SlotAction Stage(int i)
-            => new(2, i);
-
-        public bool IsStrip
-            => Kind == 1;
-
-        /// <summary> The step number links use: the stage number, or StageLink.StripStep for the strip. </summary>
-        public int Step
-            => IsStrip ? StageLink.StripStep : StageIndex;
+        public readonly StripStage Stage = stage;
     }
 }

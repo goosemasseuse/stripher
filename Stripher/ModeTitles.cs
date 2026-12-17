@@ -112,7 +112,7 @@ public class ModeTitleSettings
     public static string PlaceholderHelp(ModeTitleKind kind)
         => kind switch
         {
-            ModeTitleKind.Performance => $"{Amount} becomes how long until the next piece comes off and {Unit} its unit (minutes or seconds).\n"
+            ModeTitleKind.Performance => $"{Amount} becomes how long until the next stage runs and {Unit} its unit (minutes or seconds).\n"
               + "It changes once a minute (rounded down: 5 minutes 45 seconds shows 5 minutes), then at 60, 30, 15 and 5 seconds,\n"
               + "so sync plugins aren't sent a new title every second.",
             ModeTitleKind.Deathstrip => $"{Game} becomes \"{DeathstripName}\" and {Opponent} the first name of who you're playing against\n"

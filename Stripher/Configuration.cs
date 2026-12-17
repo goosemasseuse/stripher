@@ -32,6 +32,12 @@ public enum ManagedSlot : byte
     /// told apart by <see cref="SlotConfig.Instance"/>. Never passed to Glamourer.
     /// </summary>
     BodyMod = 201,
+
+    /// <summary>
+    /// Not gear: the Weapon slot of a Strip Order (0.6.0), whose only change is Hide Weapon (the game's "weapon visible" toggle through
+    /// Glamourer; the weapon stays equipped). Never passed to SetItem.
+    /// </summary>
+    Weapon = 202,
 }
 
 public static class ManagedSlotExtensions
@@ -43,16 +49,25 @@ public static class ManagedSlotExtensions
         ManagedSlot.Ears, ManagedSlot.Neck, ManagedSlot.Wrists, ManagedSlot.RFinger, ManagedSlot.LFinger,
     ];
 
+    /// <summary> The order Fill with Basic Strip (and a new install's Default template) takes the gear off in (0.6.0). </summary>
     public static readonly ManagedSlot[] DefaultOrder =
     [
-        ManagedSlot.Head, ManagedSlot.Hands, ManagedSlot.Feet, ManagedSlot.Body, ManagedSlot.Legs,
-        ManagedSlot.Wrists, ManagedSlot.Neck, ManagedSlot.Ears, ManagedSlot.RFinger, ManagedSlot.LFinger,
+        ManagedSlot.Head, ManagedSlot.Body, ManagedSlot.Hands, ManagedSlot.Legs, ManagedSlot.Feet,
+        ManagedSlot.Ears, ManagedSlot.Neck, ManagedSlot.Wrists, ManagedSlot.RFinger, ManagedSlot.LFinger,
         ManagedSlot.Facewear,
     ];
 
-    /// <summary> A real gear slot (the 10 gear slots and Facewear): not Body (Mod), not an unknown value. </summary>
+    /// <summary> A real gear slot (the 10 gear slots and Facewear): not Body (Mod) or Weapon, not an unknown value. </summary>
     public static bool IsGear(this ManagedSlot slot)
-        => slot != ManagedSlot.BodyMod && Enum.IsDefined(slot);
+        => slot is not (ManagedSlot.BodyMod or ManagedSlot.Weapon) && Enum.IsDefined(slot);
+
+    /// <summary> Every slot a change can pick, in the order the slot dropdown lists them (0.6.0). </summary>
+    public static readonly ManagedSlot[] ChangeSlots =
+    [
+        ManagedSlot.Head, ManagedSlot.Body, ManagedSlot.Hands, ManagedSlot.Legs, ManagedSlot.Feet,
+        ManagedSlot.Ears, ManagedSlot.Neck, ManagedSlot.Wrists, ManagedSlot.RFinger, ManagedSlot.LFinger,
+        ManagedSlot.Facewear, ManagedSlot.BodyMod, ManagedSlot.Weapon,
+    ];
 
     public static string DisplayName(this ManagedSlot slot)
         => slot switch
@@ -64,6 +79,7 @@ public static class ManagedSlotExtensions
             ManagedSlot.RFinger => "Right Ring",
             ManagedSlot.LFinger => "Left Ring",
             ManagedSlot.Facewear => "Facewear",
+            ManagedSlot.Weapon  => "Weapon",
             _                   => slot.ToString(),
         };
 
@@ -102,9 +118,9 @@ public static class StatKeys
         {
             Status   => "Active status",
             Template => "Template in use",
-            Piece    => "Damage per piece",
+            Piece    => "Damage per stage",
             Stage    => "Strip stage",
-            Damage   => "Damage towards the next piece (only while combat damage strips you)",
+            Damage   => "Damage towards the next stage (only while combat damage strips you)",
             Redress  => "Redress button (only during a session)",
             Panic    => "PANIC Dress! / Resume button",
             Perform  => "Perform / Stop button (Performance Mode)",
@@ -117,28 +133,6 @@ public static class AppearanceKeys
 {
     /// <summary> The key Stripher's snapshots use for the Facewear slot: Glamourer's BonusItemFlag name. </summary>
     public const string Facewear = "Glasses";
-}
-
-public enum StripMode
-{
-    Strip,
-    Replace,
-}
-
-/// <summary> What a Replace stage does. Saved by number, so never reorder these. </summary>
-public enum StageType
-{
-    /// <summary> Glamourer item swap. </summary>
-    ItemSwap,
-
-    /// <summary> Enable/disable whole Penumbra mods. </summary>
-    ModToggle,
-
-    /// <summary> Change an option group of one Penumbra mod. </summary>
-    ModOption,
-
-    /// <summary> Turn Glamourer's "Visor Toggled" on or off (Head only). </summary>
-    Visor,
 }
 
 public enum ThresholdMode
@@ -181,153 +175,308 @@ public enum ContentCategory
 }
 
 /// <summary>
-/// "Happen at the same time as": points at one step of another slot in the same template. The step is a stage number
-/// (0-based) or <see cref="StripStep"/> for that slot's strip (Strip mode, or the final strip after its stages).
+/// What one change of a stage does (0.6.0). Saved by number, so never reorder these; new ones go at the end. The dropdown's order is
+/// <see cref="StripChange.TypeOrder"/>.
 /// </summary>
-[Serializable]
-public class StageLink
+public enum ChangeType
 {
-    public const int StripStep = -1;
+    /// <summary> Empty the slot (to nothing, or to Smallclothes: see <see cref="StripChange.TakeOffTo"/>). </summary>
+    TakeOff,
 
-    public ManagedSlot Slot { get; set; }
+    /// <summary> Put a Glamourer item (with its dyes and advanced dyes) in the slot ("Swap or Add Item"). </summary>
+    SwapItem,
 
-    /// <summary> Which Body (Mod) slot, when <see cref="Slot"/> is BodyMod (see <see cref="SlotConfig.Instance"/>). 0 for gear slots. </summary>
-    public int Instance { get; set; }
+    /// <summary> Turn whole Penumbra mods off, then others on ("Toggle Mod On/Off"). </summary>
+    ToggleMods,
 
-    public int Step { get; set; }
+    /// <summary> Change one option group of one Penumbra mod. </summary>
+    SetModOption,
 
-    public StageLink Clone()
-        => new() { Slot = Slot, Instance = Instance, Step = Step };
+    /// <summary> Turn Glamourer's "Visor Toggled" on or off (Head only). </summary>
+    ToggleVisor,
 
-    public bool Is(SlotConfig slot, int step)
-        => slot.Is(this) && Step == step;
+    /// <summary> Hide the weapon with the game's own "weapon visible" toggle (the Weapon slot only). </summary>
+    HideWeapon,
+
+    /// <summary>
+    /// Dye the item in the slot at this point, keeping the item ("Set or Change Dyes"). On Body (Mod) it dyes any number of gear slots
+    /// (see <see cref="StripChange.DyeEntries"/>), since body mods dye through a gear slot's advanced dyes.
+    /// </summary>
+    SetDyes,
+
+    /// <summary> Show the weapon again with the game's own "weapon visible" toggle (the Weapon slot only). </summary>
+    ShowWeapon,
 }
 
+/// <summary>
+/// One change (0.6.0): a slot, and what happens to it. A stage's first change is its Main Change, the others its Linked Changes, which
+/// all happen on the same trigger.
+/// </summary>
 [Serializable]
-public class ReplaceStage
+public class StripChange
 {
-    public StageType Type { get; set; } = StageType.ItemSwap;
+    public ManagedSlot Slot { get; set; } = ManagedSlot.Body;
+    public ChangeType Type { get; set; } = ChangeType.TakeOff;
 
-    /// <summary> Settings from 0.1.7 and older saved this as "Kind". Read once, never written. </summary>
-    [JsonProperty("Kind")]
-    public StageType LegacyKind { set => Type = value; }
+    /// <summary> Take Off: what the slot is emptied to. Null: the template's Take Off To (Template Settings). </summary>
+    public StripTarget? TakeOffTo { get; set; }
 
-    // Glamourer item swap
+    // Swap or Add Item
     public ulong ItemId { get; set; }
+
+    // Dyes: Swap or Add Item and Set or Change Dyes on a gear slot.
     public byte Stain1 { get; set; }
     public byte Stain2 { get; set; }
 
     /// <summary>
-    /// Glamourer advanced dyes for this item, copied from Glamourer's state: its "Materials" entries for this slot, exactly as
-    /// Glamourer wrote them (see Core/AdvancedDyes.cs). Null when the stage has none.
+    /// Glamourer advanced dyes for the item, copied from Glamourer's state: its "Materials" entries for the slot, exactly as Glamourer
+    /// wrote them (see Core/AdvancedDyes.cs). Null when there are none.
     /// </summary>
     public JObject? AdvancedDyes { get; set; }
 
-    // Penumbra mod on/off: mods are identified by their Penumbra mod directory name.
+    /// <summary>
+    /// Set or Change Dyes on Body (Mod): one entry per gear slot it dyes (body mods dye through a gear slot's advanced dyes, such as
+    /// piercings on Body, nails on Hands and Feet). Each entry is a Set or Change Dyes change on that gear slot.
+    /// </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<StripChange> DyeEntries { get; set; } = [];
+
+    // Toggle Mod On/Off: mods are identified by their Penumbra mod directory name.
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<string> EnableMods { get; set; } = [];
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<string> DisableMods { get; set; } = [];
 
-    // Penumbra mod option
+    // Set Mod Option
     public string OptionMod { get; set; } = string.Empty;
     public string OptionGroup { get; set; } = string.Empty;
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<string> OptionValues { get; set; } = [];
 
-    // Visor: Glamourer's "Visor Toggled" state (MetaFlag.VisorState).
+    // Toggle Visor: Glamourer's "Visor Toggled" state (MetaFlag.VisorState).
     public bool VisorOn { get; set; } = true;
 
-    /// <summary> If set, this stage waits for that step of another slot and happens in the same strip step. </summary>
-    public StageLink? Link { get; set; }
+    // The first 0.6.0 test build: Swap Item could keep the worn item and only dye it, and Penumbra and visor changes could tick "Also
+    // change dyes" (on Body (Mod), for one dye slot). Both are Set or Change Dyes changes now (see StripStage.Normalize). Read, never
+    // written.
+    [JsonProperty("KeepItem")]
+    private bool LegacyKeepItem { set => _legacyKeepItem = value; }
+
+    [JsonProperty("ChangeDyes")]
+    private bool LegacyChangeDyes { set => _legacyChangeDyes = value; }
+
+    [JsonProperty("DyeSlot")]
+    private ManagedSlot LegacyDyeSlot { set => _legacyDyeSlot = value; }
+
+    [JsonIgnore]
+    internal bool _legacyKeepItem;
+
+    [JsonIgnore]
+    internal bool _legacyChangeDyes;
+
+    [JsonIgnore]
+    internal ManagedSlot _legacyDyeSlot = ManagedSlot.Body;
+
+    /// <summary>
+    /// The editor's item for dye previews of a change that doesn't pick its own item: the item the Strip Order has put in the slot by
+    /// this point, or 0 for whatever you're wearing. Worked out each time the editor draws; never saved.
+    /// </summary>
+    [JsonIgnore]
+    public ulong PreviewItemId { get; set; }
+
+    /// <summary> The item dye previews show: the change's own item for Swap or Add Item, else <see cref="PreviewItemId"/>. 0: what you wear. </summary>
+    [JsonIgnore]
+    public ulong ShownItemId
+        => Type == ChangeType.SwapItem ? ItemId : PreviewItemId;
+
+    /// <summary> Whether this change dyes the item in its own gear slot (Swap or Add Item, and Set or Change Dyes on gear). </summary>
+    [JsonIgnore]
+    public bool Dyes
+        => Type == ChangeType.SwapItem || Type == ChangeType.SetDyes && Slot != ManagedSlot.BodyMod;
+
+    /// <summary> Whether this is Set or Change Dyes on Body (Mod), which dyes the gear slots of its <see cref="DyeEntries"/>. </summary>
+    [JsonIgnore]
+    public bool DyesBodyMod
+        => Type == ChangeType.SetDyes && Slot == ManagedSlot.BodyMod;
+
+    /// <summary> The gear slots whose item or dyes this change touches (its own, or its dye entries' for Body (Mod)). </summary>
+    public IEnumerable<ManagedSlot> GearSlots()
+        => DyesBodyMod ? DyeEntries.Select(e => e.Slot).Where(sl => sl.IsGear()).Distinct()
+            : Slot.IsGear() ? [Slot] : [];
 
     /// <summary> Whether the item is one of Glamourer's "Smallclothes (NPC)" ids (see Configuration.SmallclothesId). </summary>
     [JsonIgnore]
     public bool IsSmallclothes
-        => ItemId is >= uint.MaxValue - 256ul - 14ul and <= uint.MaxValue - 256ul - 3ul;
+        => Type == ChangeType.SwapItem && ItemId is >= uint.MaxValue - 256ul - 14ul and <= uint.MaxValue - 256ul - 3ul;
+
+    /// <summary> The change types in the order the dropdown lists them. </summary>
+    public static readonly ChangeType[] TypeOrder =
+    [
+        ChangeType.TakeOff, ChangeType.SwapItem, ChangeType.SetModOption, ChangeType.ToggleMods, ChangeType.SetDyes,
+        ChangeType.ToggleVisor, ChangeType.HideWeapon, ChangeType.ShowWeapon,
+    ];
+
+    /// <summary> Which change types a slot offers. </summary>
+    public static bool Fits(ManagedSlot slot, ChangeType type)
+        => slot switch
+        {
+            ManagedSlot.Weapon   => type is ChangeType.HideWeapon or ChangeType.ShowWeapon,
+            ManagedSlot.BodyMod  => type is ChangeType.ToggleMods or ChangeType.SetModOption or ChangeType.SetDyes,
+            // Facewear is a bonus item with its own item list and no dyes, which the item and dye dropdowns don't handle.
+            ManagedSlot.Facewear => type is ChangeType.TakeOff or ChangeType.ToggleMods or ChangeType.SetModOption,
+            ManagedSlot.Head     => type is not (ChangeType.HideWeapon or ChangeType.ShowWeapon),
+            _                    => type is not (ChangeType.HideWeapon or ChangeType.ShowWeapon or ChangeType.ToggleVisor),
+        };
+
+    /// <summary> The gear slots a Body (Mod) dye entry can pick: the dyeable ones. </summary>
+    public static bool IsDyeSlot(ManagedSlot slot)
+        => slot.IsGear() && !slot.IsBonus();
+
+    /// <summary> The first change type a slot offers, for a new change or after picking another slot. </summary>
+    public static ChangeType FirstFit(ManagedSlot slot)
+        => TypeOrder.First(t => Fits(slot, t));
 
     public string Describe()
         => Type switch
         {
-            StageType.ItemSwap  => IsSmallclothes ? "Smallclothes (NPC)"
-                : $"Item {ItemId} (dye {Stain1}/{Stain2}{(AdvancedDyes is { Count: > 0 } ? ", advanced dyes" : string.Empty)})",
-            StageType.ModToggle => $"Mods: +[{string.Join(", ", EnableMods)}] -[{string.Join(", ", DisableMods)}]",
-            StageType.ModOption => $"{OptionMod}: {OptionGroup} = {string.Join(", ", OptionValues)}",
-            StageType.Visor     => $"Visor {(VisorOn ? "on" : "off")}",
-            _                   => "?",
+            ChangeType.TakeOff      => $"{Slot.DisplayName()}: take off",
+            ChangeType.SwapItem     => IsSmallclothes ? $"{Slot.DisplayName()}: Smallclothes (NPC)"
+                : $"{Slot.DisplayName()}: item {ItemId} (dye {Stain1}/{Stain2}{(AdvancedDyes is { Count: > 0 } ? ", advanced dyes" : string.Empty)})",
+            ChangeType.SetDyes      => DyesBodyMod
+                ? $"{Slot.DisplayName()}: dyes on {string.Join(", ", DyeEntries.Select(e => e.Slot.DisplayName()))}"
+                : $"{Slot.DisplayName()}: dye {Stain1}/{Stain2}{(AdvancedDyes is { Count: > 0 } ? ", advanced dyes" : string.Empty)}",
+            ChangeType.ToggleMods   => $"{Slot.DisplayName()}: mods +[{string.Join(", ", EnableMods)}] -[{string.Join(", ", DisableMods)}]",
+            ChangeType.SetModOption => $"{Slot.DisplayName()}: {OptionMod}: {OptionGroup} = {string.Join(", ", OptionValues)}",
+            ChangeType.ToggleVisor  => $"{Slot.DisplayName()}: visor {(VisorOn ? "on" : "off")}",
+            ChangeType.HideWeapon   => "Weapon: hide",
+            ChangeType.ShowWeapon   => "Weapon: show",
+            _                       => "?",
         };
 
-    public ReplaceStage Clone()
+    public StripChange Clone()
         => new()
         {
+            Slot         = Slot,
             Type         = Type,
+            TakeOffTo    = TakeOffTo,
             ItemId       = ItemId,
             Stain1       = Stain1,
             Stain2       = Stain2,
             AdvancedDyes = (JObject?)AdvancedDyes?.DeepClone(),
+            DyeEntries   = DyeEntries.Select(e => e.Clone()).ToList(),
             EnableMods   = [.. EnableMods],
             DisableMods  = [.. DisableMods],
             OptionMod    = OptionMod,
             OptionGroup  = OptionGroup,
             OptionValues = [.. OptionValues],
             VisorOn      = VisorOn,
-            Link         = Link?.Clone(),
         };
+
+    /// <summary> A Body (Mod) dye entry: Set or Change Dyes on one gear slot. </summary>
+    public static StripChange DyeEntry(ManagedSlot slot)
+        => new() { Slot = slot, Type = ChangeType.SetDyes };
+
+    /// <summary> Keep the change to what its slot offers (config files from hand edits or newer versions). </summary>
+    public void Normalize()
+    {
+        if (!Enum.IsDefined(Slot))
+            Slot = ManagedSlot.Body;
+        if (!Enum.IsDefined(Type) || !Fits(Slot, Type))
+            Type = FirstFit(Slot);
+        EnableMods   ??= [];
+        DisableMods  ??= [];
+        OptionMod    ??= string.Empty;
+        OptionGroup  ??= string.Empty;
+        OptionValues ??= [];
+        DyeEntries   = (DyeEntries ?? []).Where(e => e != null && IsDyeSlot(e.Slot)).ToList();
+        foreach (var e in DyeEntries)
+        {
+            e.Type = ChangeType.SetDyes;
+            e.DyeEntries.Clear();
+        }
+    }
+
+    /// <summary>
+    /// The first 0.6.0 test build's dyes, as Set or Change Dyes changes: a Swap Item that kept the worn item becomes one, and "Also
+    /// change dyes" on a Penumbra or visor change becomes a Linked Change after it. Returns the changes to put in this one's place.
+    /// </summary>
+    internal IEnumerable<StripChange> ConvertLegacyDyes()
+    {
+        if (_legacyKeepItem && Type == ChangeType.SwapItem)
+        {
+            Type   = ChangeType.SetDyes;
+            ItemId = 0;
+        }
+
+        var extra = _legacyChangeDyes && Type is ChangeType.ToggleMods or ChangeType.SetModOption or ChangeType.ToggleVisor
+         && Slot != ManagedSlot.Facewear && Slot != ManagedSlot.Weapon;
+        _legacyKeepItem   = false;
+        _legacyChangeDyes = false;
+        yield return this;
+
+        if (!extra)
+            yield break;
+
+        var dyes = new StripChange { Type = ChangeType.SetDyes, Stain1 = Stain1, Stain2 = Stain2, AdvancedDyes = AdvancedDyes };
+        if (Slot == ManagedSlot.BodyMod)
+        {
+            dyes.Slot = ManagedSlot.BodyMod;
+            var entry = DyeEntry(IsDyeSlot(_legacyDyeSlot) ? _legacyDyeSlot : ManagedSlot.Body);
+            (entry.Stain1, entry.Stain2, entry.AdvancedDyes) = (Stain1, Stain2, AdvancedDyes);
+            dyes.DyeEntries = [entry];
+            dyes.Stain1     = 0;
+            dyes.Stain2     = 0;
+            dyes.AdvancedDyes = null;
+        }
+        else
+        {
+            dyes.Slot = Slot;
+        }
+
+        Stain1       = 0;
+        Stain2       = 0;
+        AdvancedDyes = null;
+        yield return dyes;
+    }
 }
 
+/// <summary>
+/// One stage of a Strip Order (0.6.0): one trigger runs one stage, top to bottom. Its first change is the Main Change; any others are
+/// Linked Changes, which happen at the same time.
+/// </summary>
 [Serializable]
-public class SlotConfig
+public class StripStage
 {
-    public ManagedSlot Slot { get; set; }
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<StripChange> Changes { get; set; } = [];
 
-    /// <summary> Tells Body (Mod) slots apart (1, 2, ...; unique within a template, never reused while the slot exists). 0 for gear slots. </summary>
-    public int Instance { get; set; }
-
-    /// <summary> Body (Mod) only: the body mod (Penumbra mod directory) that new stages of this slot start with. </summary>
-    public string DefaultMod { get; set; } = string.Empty;
+    /// <summary> Randomize Order leaves a pinned stage where it is. </summary>
+    public bool Pinned { get; set; }
 
     [JsonIgnore]
-    public bool IsBodyMod
-        => Slot == ManagedSlot.BodyMod;
+    public StripChange? Main
+        => Changes.Count > 0 ? Changes[0] : null;
 
-    /// <summary> Whether a link points at this slot. </summary>
-    public bool Is(StageLink link)
-        => link.Slot == Slot && link.Instance == Instance;
+    /// <summary> The slots this stage touches (Body (Mod) and Weapon included), for Randomize Order and the warnings. </summary>
+    public IEnumerable<ManagedSlot> Slots()
+        => Changes.SelectMany(c => c.GearSlots().Prepend(c.Slot)).Distinct();
 
-    public StageLink LinkTo(int step)
-        => new() { Slot = Slot, Instance = Instance, Step = step };
-    public bool Locked { get; set; }
-    public StripMode Mode { get; set; } = StripMode.Strip;
+    public StripStage Clone()
+        => new() { Changes = Changes.Select(c => c.Clone()).ToList(), Pinned = Pinned };
 
-    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
-    public List<ReplaceStage> Stages { get; set; } = [];
+    /// <summary> A stage with one Take Off change. </summary>
+    public static StripStage TakeOff(ManagedSlot slot)
+        => new() { Changes = [new StripChange { Slot = slot, Type = slot == ManagedSlot.Weapon ? ChangeType.HideWeapon : ChangeType.TakeOff }] };
 
-    /// <summary> After the stages have run once, empty the slot. Without it the slot stays at its last stage. Stages never loop. </summary>
-    public bool FinalStrip { get; set; }
-
-    /// <summary> If set, this slot's strip (Strip mode, or the final strip in Replace mode) waits for that step of another slot. </summary>
-    public StageLink? StripLink { get; set; }
-
-    /// <summary> Whether this slot has the given step (a stage number, or the strip). </summary>
-    public bool HasStep(int step)
-        => step == StageLink.StripStep
-            ? Mode == StripMode.Strip || FinalStrip
-            : Mode == StripMode.Replace && step >= 0 && step < Stages.Count;
-
-    public SlotConfig Clone()
-        => new()
-        {
-            Slot       = Slot,
-            Instance   = Instance,
-            DefaultMod = DefaultMod,
-            Locked     = Locked,
-            Mode       = Mode,
-            Stages     = Stages.Select(st => st.Clone()).ToList(),
-            FinalStrip = FinalStrip,
-            StripLink  = StripLink?.Clone(),
-        };
+    /// <summary> Tidy the stage after loading. </summary>
+    public void Normalize()
+    {
+        Changes = (Changes ?? []).Where(c => c != null).SelectMany(c => c.ConvertLegacyDyes()).ToList();
+        foreach (var change in Changes)
+            change.Normalize();
+    }
 }
 
 /// <summary> A link from a strip template to one design row of a Glamourer automation set. </summary>
@@ -1221,12 +1370,53 @@ public class StripTemplate : Stripher.Core.IFoldered
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "New template";
 
-    // Replace, not append: Dalamud's Newtonsoft settings would otherwise add the saved slots after these defaults.
+    /// <summary>
+    /// The Strip Order (0.6.0): its stages, run top to bottom, one per trigger. A new template starts empty. Replace, not append:
+    /// Dalamud's Newtonsoft settings would otherwise add the saved stages after any default ones.
+    /// </summary>
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
-    public List<SlotConfig> Slots { get; set; } = ManagedSlotExtensions.DefaultOrder.Select(s => new SlotConfig { Slot = s }).ToList();
+    public List<StripStage> StripOrder { get; set; } = [];
 
+    /// <summary> Shuffle the stages at the start of each session. Pinned stages stay put; stages on the same slot keep their order. </summary>
     public bool RandomizeOrder { get; set; }
-    public bool HideWeaponAtEnd { get; set; } = true;
+
+    /// <summary> The body mod (Penumbra mod directory) that new Body (Mod) changes start with (0.6.0: one per template). </summary>
+    public string DefaultBodyMod { get; set; } = string.Empty;
+
+    // ---- Before 0.6.0: the slot list, links and sequencing. Read once to build the Strip Order (Core/LegacyStripOrder.cs), never written.
+    private List<SlotConfig>? _legacySlots;
+    private bool? _legacyHideWeapon;
+    private bool? _legacyUseDefaultSequencing;
+    private SequencingMode? _legacySequencing;
+
+    [JsonProperty("Slots", ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<SlotConfig> LegacySlots { set => _legacySlots = value; }
+
+    [JsonProperty("HideWeaponAtEnd")]
+    public bool LegacyHideWeaponAtEnd { set => _legacyHideWeapon = value; }
+
+    [JsonProperty("UseDefaultSequencing")]
+    public bool LegacyUseDefaultSequencing { set => _legacyUseDefaultSequencing = value; }
+
+    [JsonProperty("Sequencing")]
+    public SequencingMode LegacySequencing { set => _legacySequencing = value; }
+
+    /// <summary> The Settings tab's sequencing from before 0.6.0, for converting templates that used it. Set by Configuration.Normalize. </summary>
+    internal static SequencingMode LegacyDefaultSequencing { get; set; } = SequencingMode.Interleaved;
+
+    /// <summary> Whether this template was converted from a slot list when it was loaded (for the one-time notice). </summary>
+    [JsonIgnore]
+    public bool WasConverted { get; private set; }
+
+    /// <summary> Build the Strip Order from a slot list from before 0.6.0 (also used for the very old settings before templates). </summary>
+    internal void ConvertLegacy(List<SlotConfig> slots, bool hideWeaponAtEnd, SequencingMode sequencing)
+    {
+        StripOrder   = Stripher.Core.LegacyStripOrder.Convert(slots, hideWeaponAtEnd, sequencing);
+        WasConverted = true;
+        var bodyMod = slots.FirstOrDefault(sl => sl.Slot == ManagedSlot.BodyMod && !string.IsNullOrEmpty(sl.DefaultMod));
+        if (DefaultBodyMod.Length == 0 && bodyMod != null)
+            DefaultBodyMod = bodyMod.DefaultMod;
+    }
 
     /// <summary>
     /// Glamourer automation designs. When one of them is the top enabled design of your enabled set, this template is used. Tied to
@@ -1259,9 +1449,6 @@ public class StripTemplate : Stripher.Core.IFoldered
 
     /// <summary> Consent for damage based stripping, used with the template's own damage threshold (0.4.0). </summary>
     public ConsentSettings DamageConsent { get; set; } = new();
-
-    public bool UseDefaultSequencing { get; set; } = true;
-    public SequencingMode Sequencing { get; set; } = SequencingMode.Interleaved;
 
     /// <summary> Multiply this template's threshold by the content type's multiplier (Content Types tab). </summary>
     public bool UseContentMultiplier { get; set; } = true;
@@ -1325,146 +1512,40 @@ public class StripTemplate : Stripher.Core.IFoldered
         return copy;
     }
 
-    /// <summary> The config of a gear slot (there is exactly one of each). </summary>
-    public SlotConfig Get(ManagedSlot slot)
-        => Slots.First(s => s.Slot == slot);
+    /// <summary> Fill the Strip Order with one Take Off stage per gear slot, then Hide Weapon (Fill with Basic Strip). </summary>
+    public static List<StripStage> BasicStrip()
+        => ManagedSlotExtensions.DefaultOrder.Select(StripStage.TakeOff).Append(StripStage.TakeOff(ManagedSlot.Weapon)).ToList();
 
-    /// <summary> The slot a link points at, if it is still in this template. </summary>
-    public SlotConfig? Find(StageLink? link)
-        => link == null ? null : Slots.FirstOrDefault(s => s.Is(link));
-
-    /// <summary> Add a new Body (Mod) slot at the end of the unlocked slots. Body (Mod) slots only have Replace stages. </summary>
-    public SlotConfig AddBodyMod()
+    /// <summary> Gear slots no stage touches, which are never taken off or changed (shown as Untouched). </summary>
+    public IEnumerable<ManagedSlot> UntouchedSlots()
     {
-        var instance = Slots.Where(s => s.IsBodyMod).Select(s => s.Instance).DefaultIfEmpty(0).Max() + 1;
-        var slot     = new SlotConfig { Slot = ManagedSlot.BodyMod, Instance = instance, Mode = StripMode.Replace };
-        Slots.Insert(Slots.Count(s => !s.Locked), slot);
-        return slot;
+        var used = StripOrder.SelectMany(st => st.Slots()).ToHashSet();
+        return ManagedSlotExtensions.DefaultOrder.Where(sl => !used.Contains(sl));
     }
 
-    /// <summary> Remove a Body (Mod) slot, and every link that points at it. </summary>
-    public void RemoveBodyMod(SlotConfig slot)
-    {
-        if (!slot.IsBodyMod || !Slots.Remove(slot))
-            return;
-
-        foreach (var (_, link, clear) in AllLinks())
-            if (slot.Is(link))
-                clear();
-    }
-
-    /// <summary> The label shown for a slot. Body (Mod) slots get a number when the template has more than one, so links can tell them apart. </summary>
-    public string SlotName(SlotConfig slot)
-    {
-        if (!slot.IsBodyMod)
-            return slot.Slot.DisplayName();
-
-        var bodyMods = Slots.Where(s => s.IsBodyMod).ToList();
-        return bodyMods.Count > 1 ? $"{slot.Slot.DisplayName()} #{bodyMods.IndexOf(slot) + 1}" : slot.Slot.DisplayName();
-    }
-
-    /// <summary> Unlocked slots first (in strip order), locked slots after them. Stable, so each group keeps its order. </summary>
-    public void SortLockedLast()
-        => Slots = Slots.Where(s => !s.Locked).Concat(Slots.Where(s => s.Locked)).ToList();
-
-    /// <summary> Whether a link can be used right now: the partner slot is unlocked and has that step. </summary>
-    public bool LinkActive(StageLink? link)
-        => Find(link) is { Locked: false } partner && partner.HasStep(link!.Step);
-
-    /// <summary> A stage of a slot was deleted: links to it are removed, links to later stages move up by one. </summary>
-    public void OnStageRemoved(SlotConfig slot, int stage)
-    {
-        foreach (var link in AllLinks())
-        {
-            if (link.Holder != slot && slot.Is(link.Link) && link.Link.Step >= stage)
-            {
-                if (link.Link.Step == stage)
-                    link.Clear();
-                else
-                    link.Link.Step--;
-            }
-        }
-    }
-
-    /// <summary> Every link in this template, with a way to remove it. </summary>
-    public IEnumerable<(SlotConfig Holder, StageLink Link, Action Clear)> AllLinks()
-    {
-        foreach (var slot in Slots.ToList())
-        {
-            if (slot.StripLink is { } sl)
-                yield return (slot, sl, () => slot.StripLink = null);
-            foreach (var stage in slot.Stages.ToList())
-                if (stage.Link is { } l)
-                    yield return (slot, l, () => stage.Link = null);
-        }
-    }
-
-    /// <summary> The link held by one step of a slot (a stage number, or the strip). </summary>
-    public static StageLink? LinkOf(SlotConfig slot, int step)
-        => step == StageLink.StripStep ? slot.StripLink : step >= 0 && step < slot.Stages.Count ? slot.Stages[step].Link : null;
-
-    /// <summary> Whether linking (slot, step) to target would make a loop (target already waits, directly or not, on (slot, step)). </summary>
-    public bool WouldLoop(SlotConfig slot, int step, StageLink target)
-    {
-        var seen    = new HashSet<(ManagedSlot, int, int)>();
-        var current = target;
-        while (current != null && seen.Add((current.Slot, current.Instance, current.Step)))
-        {
-            if (current.Is(slot, step))
-                return true;
-
-            current = Find(current) is { } holder ? LinkOf(holder, current.Step) : null;
-        }
-
-        return current != null;
-    }
-
-    /// <summary> Make sure every managed slot appears exactly once (config files from older versions or hand edits). </summary>
+    /// <summary> Tidy the template after loading (config files from older versions or hand edits). </summary>
     public void Normalize()
     {
-        // Gear slots: exactly once each, instance 0. Body (Mod) slots: any number, each with its own instance number, and only
-        // what Body (Mod) can do (Replace with Penumbra stages, never locked, no strip).
-        var seen = new HashSet<ManagedSlot>();
-        var ids  = new HashSet<int>();
-        Slots = Slots.Where(s => s != null && (s.IsBodyMod || (s.Slot.IsGear() && seen.Add(s.Slot)))).ToList();
-        foreach (var slot in Slots)
+        if (_legacySlots != null)
         {
-            if (!slot.IsBodyMod)
-            {
-                slot.Instance = 0;
-                continue;
-            }
-
-            if (slot.Instance <= 0 || !ids.Add(slot.Instance))
-            {
-                slot.Instance = Math.Max(1, ids.DefaultIfEmpty(0).Max() + 1);
-                ids.Add(slot.Instance);
-            }
-
-            slot.DefaultMod ??= string.Empty;
-            slot.Locked     =   false;
-            slot.Mode       =   StripMode.Replace;
-            slot.FinalStrip =   false;
-            slot.StripLink  =   null;
-            foreach (var stage in slot.Stages.Where(st => st.Type is not (StageType.ModToggle or StageType.ModOption)))
-                stage.Type = StageType.ModToggle;
+            var sequencing = _legacyUseDefaultSequencing ?? true ? LegacyDefaultSequencing : _legacySequencing ?? SequencingMode.Interleaved;
+            ConvertLegacy(_legacySlots, _legacyHideWeapon ?? true, sequencing);
         }
 
-        foreach (var slot in ManagedSlotExtensions.DefaultOrder.Where(s => !seen.Contains(s)))
-            Slots.Add(new SlotConfig { Slot = slot });
+        _legacySlots                = null;
+        _legacyHideWeapon           = null;
+        _legacyUseDefaultSequencing = null;
+        _legacySequencing           = null;
+
+        StripOrder = (StripOrder ?? []).Where(st => st != null).ToList();
+        foreach (var stage in StripOrder)
+            stage.Normalize();
+
+        // A stage with no changes does nothing: it goes.
+        StripOrder.RemoveAll(st => st.Changes.Count == 0);
+        DefaultBodyMod ??= string.Empty;
         AutomationLinks = AutomationLinks.Where(l => l.Set.Length > 0 && l.Design.Length > 0)
             .DistinctBy(l => (l.Set, l.Design)).ToList();
-        SortLockedLast();
-
-        // Drop links that point at their own slot or are broken. Loops are refused by the editor, and the controller never gets stuck on one.
-        foreach (var (holder, link, clear) in AllLinks())
-        {
-            if (link.Slot != ManagedSlot.BodyMod)
-                link.Instance = 0;
-
-            if (holder.Is(link) || Find(link) == null || link.Step < StageLink.StripStep)
-                clear();
-        }
 
         if (string.IsNullOrWhiteSpace(Name))
             Name = "Unnamed template";
@@ -1569,6 +1650,9 @@ public class Configuration : IPluginConfiguration
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<StripTemplate> Templates { get; set; } = [];
 
+    /// <summary> 0.6.0: templates were converted from slot lists, so the Strip Templates tab shows a one-time notice (until its × is clicked). </summary>
+    public bool StripOrderConverted { get; set; }
+
     public Guid ActiveTemplateId { get; set; }
 
     /// <summary> 0.4.0: the template list's folders (empty ones too) and their order. See <see cref="Stripher.Core.FolderTree{T}"/>. </summary>
@@ -1616,7 +1700,9 @@ public class Configuration : IPluginConfiguration
         Enum.GetValues<ContentCategory>().ToDictionary(c => c, _ => true);
 
     // Behaviour / advanced
-    public SequencingMode Sequencing { get; set; } = SequencingMode.Interleaved;
+    /// <summary> Before 0.6.0: the default sequencing, which only converting old templates still needs. Read, never written. </summary>
+    [JsonProperty("Sequencing")]
+    public SequencingMode LegacySequencing { set => StripTemplate.LegacyDefaultSequencing = value; }
     public bool OutfitChangeDetection { get; set; } = true;
     public int OutfitChangeSensitivity { get; set; } = 1;
 
@@ -2024,7 +2110,6 @@ public class Configuration : IPluginConfiguration
     public void ResetAdvanced()
     {
         var d = new Configuration();
-        Sequencing                = d.Sequencing;
         StripTarget               = d.StripTarget;
         KeepStripped              = d.KeepStripped;
         FollowGlamourerAutomation = d.FollowGlamourerAutomation;
@@ -2038,9 +2123,6 @@ public class Configuration : IPluginConfiguration
         => t.UseDefaultThreshold
             ? new ThresholdSettings(ThresholdMode, ThresholdPercent, ThresholdStaticHp, JitterEnabled, JitterPercent, JitterStaticHp)
             : new ThresholdSettings(t.ThresholdMode, t.ThresholdPercent, t.ThresholdStaticHp, t.JitterEnabled, t.JitterPercent, t.JitterStaticHp);
-
-    public SequencingMode SequencingFor(StripTemplate t)
-        => t.UseDefaultSequencing ? Sequencing : t.Sequencing;
 
     public StripTarget StripTargetFor(StripTemplate t)
         => t.UseDefaultStripTarget ? StripTarget : t.StripTarget;
@@ -2151,16 +2233,16 @@ public class Configuration : IPluginConfiguration
                     ReactionSourcesOff.Add(source);
         }
 
-        Version = 7;
+        // 8 (0.6.0): strip templates hold a Strip Order of stages instead of a slot list (converted in StripTemplate.Normalize).
+        Version = 8;
         if (Templates.Count == 0)
         {
-            var first = new StripTemplate { Name = "Default" };
+            // A new install's Default template comes filled; templates made with + start empty.
+            var first = new StripTemplate { Name = "Default", StripOrder = StripTemplate.BasicStrip() };
             if (_legacySlots != null)
-                first.Slots = _legacySlots;
+                first.ConvertLegacy(_legacySlots, _legacyHideWeapon ?? true, StripTemplate.LegacyDefaultSequencing);
             if (_legacyRandomize is { } r)
                 first.RandomizeOrder = r;
-            if (_legacyHideWeapon is { } h)
-                first.HideWeaponAtEnd = h;
             Templates.Add(first);
             ActiveTemplateId = first.Id;
         }
@@ -2180,6 +2262,10 @@ public class Configuration : IPluginConfiguration
 
             t.Normalize();
         }
+
+        // 0.6.0: say once, on the Strip Templates tab, that the slot lists became Strip Orders.
+        if (Templates.Any(t => t.WasConverted))
+            StripOrderConverted = true;
 
         NormalizeFolders();
         if (Templates.All(t => t.Id != ActiveTemplateId))

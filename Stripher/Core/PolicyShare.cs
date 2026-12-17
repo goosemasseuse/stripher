@@ -43,7 +43,7 @@ public static class PolicyShare
     public static PolicyPayload Import(string text)
     {
         var code = new string((text ?? string.Empty).Where(c => !char.IsWhiteSpace(c)).ToArray());
-        if (code.StartsWith(TemplateShare.Prefix, StringComparison.OrdinalIgnoreCase))
+        if (code.StartsWith(TemplateShare.Prefix, StringComparison.OrdinalIgnoreCase) || code.StartsWith(TemplateShare.OldPrefix, StringComparison.OrdinalIgnoreCase))
             throw new FormatException("That's a strip template code. Import it on the Strip Templates tab.");
         if (!code.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
             throw new FormatException(code.StartsWith(PrefixRoot, StringComparison.OrdinalIgnoreCase)

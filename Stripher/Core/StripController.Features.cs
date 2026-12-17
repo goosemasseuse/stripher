@@ -263,6 +263,9 @@ public sealed partial class StripController
         {
             _previewing = false;
             _previewAutoEvery = null;
+            _previewTarget = null;
+            _previewShown  = null;
+            _previewRefreshFrom = null;
             return;
         }
 
@@ -588,8 +591,8 @@ public sealed partial class StripController
         ScheduleNextPerformanceStep(timing);
         if (_config.ChatFeedback || first)
             Print(key == 0
-                ? $"Performance Mode: a piece {timing.TimingText()}."
-                : $"Performance Mode: dancing {Emotes?.Get(key)?.Name ?? "a dance"}, a piece {timing.TimingText()}.");
+                ? $"Performance Mode: a stage {timing.TimingText()}."
+                : $"Performance Mode: dancing {Emotes?.Get(key)?.Name ?? "a dance"}, a stage {timing.TimingText()}.");
     }
 
     /// <summary> A dance set to start Performance Mode starts it. </summary>
@@ -885,9 +888,12 @@ public sealed partial class StripController
     public double? PreviewAutoEvery
         => Previewing ? _previewAutoEvery : null;
 
-    /// <summary> Starts a preview of a template on your current outfit. Fails while a real session runs. </summary>
+    /// <summary> Starts a preview of a template on your current outfit. Fails while a real session runs. Previews never shuffle. </summary>
     public bool StartPreview(StripTemplate template)
     {
+        _previewTarget = null;
+        _previewShown  = null;
+        _previewRefreshFrom = null;
         if (_session != null || _pending != null)
         {
             Print(_previewing ? "A preview is already running." : "A strip session is running; redress first to preview.");
@@ -902,15 +908,97 @@ public sealed partial class StripController
         // StartSession took the active template; a preview uses the one chosen.
         var baseline = _session!.Baseline;
         _session     = null;
-        StartSessionWithBaseline(baseline, player.MaxHp, template);
         _previewing       = true;
+        StartSessionWithBaseline(baseline, player.MaxHp, template, shuffle: false);
         _previewAutoEvery = null;
         Print($"Previewing \"{template.Name}\". Nothing else strips you until the preview ends; it doesn't count towards your stats.");
         return true;
     }
 
+    /// <summary>
+    /// The template's stage the preview shows the outfit after (its index in the Strip Order), -1 before the first, or null when no
+    /// preview of that template runs. Stages Passed Over count as reached: the preview moves onto them (a Hide Weapon stage while the
+    /// weapon is already hidden). After a Stage Preview it is that stage, even if stages just below it were passed over too.
+    /// </summary>
+    public int? PreviewStageIndex(StripTemplate template)
+    {
+        if (!Previewing || !ReferenceEquals(_session!.Template, template))
+            return null;
+
+        var s       = _session;
+        var reached = s.Next > 0 && s.Next <= s.Order.Count ? template.StripOrder.IndexOf(s.Order[s.Next - 1]) : -1;
+        if (_previewShown is { } shown && shown <= reached
+         && (!s.History.TryPeek(out var top) || template.StripOrder.IndexOf(top.Stage) <= shown))
+            return shown;
+
+        return reached;
+    }
+
+    /// <summary> The stage the last Stage Preview walked to, while no other preview button has been used since. </summary>
+    private int? _previewShown;
+
+    /// <summary> Where a Stage Preview is going: the Strip Order index to show the outfit after. Walked there by TickPreview. </summary>
+    private int? _previewTarget;
+
+    /// <summary>
+    /// Stage Preview (0.6.0): show the outfit after a stage of this template, with every stage above it run and none below. Starts a
+    /// preview if none runs; one of another template ends first.
+    /// </summary>
+    public void PreviewTo(StripTemplate template, int index)
+    {
+        if (Previewing && !ReferenceEquals(_session!.Template, template))
+            EndPreview();
+        if (!Previewing && !StartPreview(template))
+            return;
+
+        _previewAutoEvery = null;
+        _previewTarget    = index;
+        _previewShown     = index;
+    }
+
+    /// <summary> Runs or undoes stages, all at once, until the preview shows the outfit after <see cref="_previewTarget"/>. </summary>
+    private void WalkPreviewTo(int target)
+    {
+        var s = _session!;
+        if (_objects.LocalPlayer is not { } player)
+            return;
+
+        s.PendingSteps = 0;
+        s.PendingUndos = 0;
+        _deferRedraw   = true;
+        _redrawPending = false;
+        try
+        {
+            for (var guard = 0; guard < 1000; ++guard)
+            {
+                if (s.Next < s.Order.Count && s.Template.StripOrder.IndexOf(s.Order[s.Next]) <= target)
+                    PassOver(s);
+                if (s.History.TryPeek(out var top) && s.Template.StripOrder.IndexOf(top.Stage) > target)
+                    UndoStep(player.ObjectIndex);
+                else if (s.Next < s.Order.Count && s.Template.StripOrder.IndexOf(s.Order[s.Next]) <= target)
+                    DoStep(player.ObjectIndex);
+                else
+                    break;
+            }
+
+            MarkCompleteIfDone(s);
+            ScheduleDyeReapply(s);
+        }
+        finally
+        {
+            _deferRedraw = false;
+            if (_redrawPending)
+            {
+                _redrawPending = false;
+                _penumbra.Redraw(player.ObjectIndex);
+                LastWriteAt = DateTime.UtcNow;
+            }
+        }
+    }
+
     public void PreviewNext()
     {
+        _previewShown = null;
         if (Previewing && !_session!.Complete && _session.PendingUndos == 0)
             _session.PendingSteps++;
         else if (Previewing && _session!.PendingUndos > 0)
@@ -922,9 +1010,16 @@ public sealed partial class StripController
         if (!Previewing)
             return;
 
+        _previewShown = null;
         var s = _session!;
         if (s.PendingSteps > 0)
             s.PendingSteps--;
+        else if (s.PendingUndos == 0 && s.Next > 0 && s.PassedOver.Remove(s.Order[s.Next - 1]))
+        {
+            // The last thing the preview did was pass a stage over: step back onto the stage before it, nothing to undo.
+            s.Next--;
+            s.Complete = false;
+        }
         else if (s.StepsTaken - s.PendingUndos > 0)
             s.PendingUndos++;
     }
@@ -947,8 +1042,56 @@ public sealed partial class StripController
         Redress("preview ended", silent: false);
     }
 
+    /// <summary> Whether a dye preview is borrowing a slot right now: the Strip Preview's buttons wait for it. </summary>
+    public bool PreviewBusy
+        => Previewing && Paused?.Invoke() == true;
+
+    /// <summary> The earliest stage edited while the preview showed it, to run again once no dye preview borrows a slot. </summary>
+    private int? _previewRefreshFrom;
+
+    /// <summary>
+    /// A change was edited (its item or dyes) during a Strip Preview of its template: if the preview has run its stage, run that stage
+    /// again with the edit, so the preview shows it (0.6.0).
+    /// </summary>
+    public void RequestPreviewRefresh(StripChange change)
+    {
+        if (!Previewing)
+            return;
+
+        var order = _session!.Template.StripOrder;
+        var index = order.FindIndex(st => st.Changes.Any(c => ReferenceEquals(c, change) || c.DyeEntries.Any(e => ReferenceEquals(e, change))));
+        if (index < 0)
+            return;
+
+        _previewRefreshFrom = Math.Min(_previewRefreshFrom ?? int.MaxValue, index);
+    }
+
     private void TickPreview()
     {
+        if (Previewing && Paused?.Invoke() == true)
+            return;
+
+        if (Previewing && _previewRefreshFrom is { } from)
+        {
+            _previewRefreshFrom = null;
+            var shown = _previewShown;
+            if (PreviewStageIndex(_session!.Template) is { } at && from <= at)
+            {
+                WalkPreviewTo(from - 1);
+                WalkPreviewTo(at);
+                _previewShown = shown;
+            }
+
+            return;
+        }
+
+        if (Previewing && _previewTarget is { } target)
+        {
+            _previewTarget = null;
+            WalkPreviewTo(target);
+            return;
+        }
+
         if (!Previewing || _previewAutoEvery is not { } every || DateTime.UtcNow < _previewNextAuto)
             return;
 
